@@ -27,7 +27,7 @@ import { SmartTapePanel } from './components/SmartTapePanel';
 import { AmtGexPanel } from './components/AmtGexPanel';
 import { FeedSettingsModal } from './components/FeedSettingsModal';
 import { ScalpAdvisorPanel } from './components/ScalpAdvisorPanel';
-import { generateScalpSetup } from './services/scalpAdvisor';
+import { generatePendingSetups } from './services/scalpAdvisor';
 
 const TIMEFRAMES: Timeframe[] = ['1m', '5m', '15m', '1h'];
 const STEP_MULTIPLIERS = [0.5, 1, 2, 5];
@@ -181,9 +181,9 @@ export const App: React.FC = () => {
   const firstBar = bars[0];
   const lastPrice = lastBar?.close ?? book?.midPrice ?? instrument.basePrice;
 
-  const scalpSignal = useMemo(
+  const scalpBoard = useMemo(
     () =>
-      generateScalpSetup(
+      generatePendingSetups(
         lastPrice,
         bars,
         book,
@@ -478,7 +478,7 @@ export const App: React.FC = () => {
       </div>
 
       {/* Live Scalper Execution Table */}
-      <ScalpAdvisorPanel signal={scalpSignal} instrument={instrument} />
+      <ScalpAdvisorPanel board={scalpBoard} instrument={instrument} />
 
       <main className="terminal-grid-pro">
         <section className="chart-area panel">
