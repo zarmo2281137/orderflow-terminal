@@ -5,6 +5,8 @@ import {
   Play,
   Radio,
   Settings,
+  TrendingUp,
+  Zap,
 } from 'lucide-react';
 import { INSTRUMENTS } from './services/instruments';
 import { MarketFeedManager } from './services/marketFeed';
@@ -67,6 +69,7 @@ export const App: React.FC = () => {
   const [status, setStatus] = useState<ConnectionStatus>('connecting');
   const [statusNote, setStatusNote] = useState<string>('');
   const [marketState, setMarketState] = useState<'LIVE' | 'CLOSED' | 'SIMULATED'>('LIVE');
+  const [mobileTab, setMobileTab] = useState<'chart' | 'setups' | 'dom' | 'tape' | 'amtGex'>('chart');
 
   const applyPreset = (p: ChartPreset) => {
     setPreset(p);
@@ -489,11 +492,57 @@ export const App: React.FC = () => {
         </div>
       </div>
 
+      {/* Mobile Tab Switcher (Visible on mobile/tablets <= 960px) */}
+      <div className="mobile-tab-bar">
+        <button
+          type="button"
+          className={`mobile-tab-btn ${mobileTab === 'chart' ? 'active' : ''}`}
+          onClick={() => setMobileTab('chart')}
+        >
+          <TrendingUp size={13} />
+          <span>Графік</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-tab-btn ${mobileTab === 'setups' ? 'active' : ''}`}
+          onClick={() => setMobileTab('setups')}
+        >
+          <Zap size={13} />
+          <span>Сценарії</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-tab-btn ${mobileTab === 'dom' ? 'active' : ''}`}
+          onClick={() => setMobileTab('dom')}
+        >
+          <Layers size={13} />
+          <span>Стакан (DOM)</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-tab-btn ${mobileTab === 'tape' ? 'active' : ''}`}
+          onClick={() => setMobileTab('tape')}
+        >
+          <Radio size={13} />
+          <span>Стрічка</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-tab-btn ${mobileTab === 'amtGex' ? 'active' : ''}`}
+          onClick={() => setMobileTab('amtGex')}
+        >
+          <Activity size={13} />
+          <span>GEX / AMT</span>
+        </button>
+      </div>
+
       {/* Live Scalper Execution Table */}
-      <ScalpAdvisorPanel board={scalpBoard} instrument={instrument} />
+      <div className={`scalp-board-wrap ${mobileTab === 'setups' ? 'mobile-visible-full' : 'mobile-docked'}`}>
+        <ScalpAdvisorPanel board={scalpBoard} instrument={instrument} />
+      </div>
 
       <main className="terminal-grid-pro">
-        <section className="chart-area panel">
+        <section className={`chart-area panel ${mobileTab === 'chart' ? 'mobile-active' : 'mobile-hidden'}`}>
           <FootprintChart
             bars={bars}
             book={book}
@@ -516,16 +565,22 @@ export const App: React.FC = () => {
           />
         </section>
 
-        <DomPanel book={book} instrument={instrument} marketState={marketState} />
-        <SmartTapePanel trades={trades} instrument={instrument} marketState={marketState} />
-        <AmtGexPanel
-          amt={amt}
-          vp={vp}
-          gex={gex}
-          heatmapCols={heatmapCols}
-          lastPrice={lastPrice}
-          instrument={instrument}
-        />
+        <div className={`mobile-panel-wrap ${mobileTab === 'dom' ? 'mobile-active' : 'mobile-hidden'}`}>
+          <DomPanel book={book} instrument={instrument} marketState={marketState} />
+        </div>
+        <div className={`mobile-panel-wrap ${mobileTab === 'tape' ? 'mobile-active' : 'mobile-hidden'}`}>
+          <SmartTapePanel trades={trades} instrument={instrument} marketState={marketState} />
+        </div>
+        <div className={`mobile-panel-wrap ${mobileTab === 'amtGex' ? 'mobile-active' : 'mobile-hidden'}`}>
+          <AmtGexPanel
+            amt={amt}
+            vp={vp}
+            gex={gex}
+            heatmapCols={heatmapCols}
+            lastPrice={lastPrice}
+            instrument={instrument}
+          />
+        </div>
       </main>
 
       {settingsOpen && (

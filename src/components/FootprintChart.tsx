@@ -124,6 +124,26 @@ export const FootprintChart: React.FC<FootprintChartProps> = ({
     priceRangeAtStart: 10,
   });
 
+  const touchRef = useRef<{
+    startX: number;
+    startY: number;
+    startOffset: number;
+    startPriceOffset: number;
+    priceRangeAtStart: number;
+    initialDistance: number | null;
+    startBarWidth: number;
+    startPriceZoom: number;
+  }>({
+    startX: 0,
+    startY: 0,
+    startOffset: 0,
+    startPriceOffset: 0,
+    priceRangeAtStart: 10,
+    initialDistance: null,
+    startBarWidth: 74,
+    startPriceZoom: 1,
+  });
+
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -926,18 +946,23 @@ export const FootprintChart: React.FC<FootprintChartProps> = ({
     showGex,
   ]);
 
-  const computeHoverHud = (x: number, y: number) => {
-    if (bars.length === 0) {
-      setHoverInfo(null);
-      return;
-    }
-    const { mainH, plotW } = layout;
+  const getCurrentVisibleBars = () => {
+    const { plotW } = layout;
     const visibleCount = Math.max(3, Math.floor(plotW / barWidth));
     const maxOffset = Math.max(0, bars.length - visibleCount);
     const clampedOffset = Math.min(maxOffset, Math.max(0, scrollOffset));
     const endIdx = bars.length - clampedOffset;
     const startIdx = Math.max(0, endIdx - visibleCount);
-    const visibleBars = bars.slice(startIdx, endIdx);
+    return bars.slice(startIdx, endIdx);
+  };
+
+  const computeHoverHud = (x: number, y: number) => {
+    if (bars.length === 0) {
+      setHoverInfo(null);
+      return;
+    }
+    const { mainH } = layout;
+    const visibleBars = getCurrentVisibleBars();
 
     const barIdx = Math.min(visibleBars.length - 1, Math.max(0, Math.floor(x / barWidth)));
     const bar = visibleBars[barIdx];
@@ -1084,8 +1109,77 @@ export const FootprintChart: React.FC<FootprintChartProps> = ({
         setMousePos(null);
         setHoverInfo(null);
       }}
+      onTouchStart={(e) => {
+        if (e.touches.length === 1) {
+          const t = e.touches[0];
+          const rect = e.currentTarget.getBoundingClientRect();
+          const x = t.clientX - rect.left;
+          const y = t.clientY - rect.top;
+          setMousePos({ x, y });
+          computeHoverHud(x, y);
+
+          const vb = getCurrentVisibleBars();
+          const { priceRange } = computePriceBounds(vb);
+          touchRef.current = {
+            startX: t.clientX,
+            startY: t.clientY,
+            startOffset: scrollOffset,
+            startPriceOffset: priceOffset,
+            priceRangeAtStart: priceRange,
+            initialDistance: null,
+            startBarWidth: barWidth,
+            startPriceZoom: priceScaleZoom,
+          };
+        } else if (e.touches.length === 2) {
+          const t1 = e.touches[0];
+          const t2 = e.touches[1];
+          const dist = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
+          const vb = getCurrentVisibleBars();
+          const { priceRange } = computePriceBounds(vb);
+          touchRef.current = {
+            startX: (t1.clientX + t2.clientX) / 2,
+            startY: (t1.clientY + t2.clientY) / 2,
+            startOffset: scrollOffset,
+            startPriceOffset: priceOffset,
+            priceRangeAtStart: priceRange,
+            initialDistance: Math.max(10, dist),
+            startBarWidth: barWidth,
+            startPriceZoom: priceScaleZoom,
+          };
+        }
+      }}
+      onTouchMove={(e) => {
+        if (e.touches.length === 1 && touchRef.current.initialDistance === null) {
+          const t = e.touches[0];
+          const rect = e.currentTarget.getBoundingClientRect();
+          const x = t.clientX - rect.left;
+          const y = t.clientY - rect.top;
+          setMousePos({ x, y });
+          computeHoverHud(x, y);
+
+          const dx = t.clientX - touchRef.current.startX;
+          const dy = t.clientY - touchRef.current.startY;
+          const barDelta = Math.round(dx / Math.max(10, barWidth));
+          setScrollOffset(Math.max(0, touchRef.current.startOffset + barDelta));
+          const pricePerPx = touchRef.current.priceRangeAtStart / Math.max(100, layout.mainH);
+          setPriceOffset(touchRef.current.startPriceOffset + dy * pricePerPx);
+        } else if (e.touches.length === 2 && touchRef.current.initialDistance) {
+          const t1 = e.touches[0];
+          const t2 = e.touches[1];
+          const currentDist = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
+          const ratio = currentDist / touchRef.current.initialDistance;
+          const newBarW = Math.min(160, Math.max(16, Math.round(touchRef.current.startBarWidth * ratio)));
+          setBarWidth(newBarW);
+        }
+      }}
+      onTouchEnd={() => {
+        touchRef.current.initialDistance = null;
+      }}
     >
-      <canvas ref={canvasRef} style={{ display: 'block', width: '100%', height: '100%' }} />
+      <canvas
+        ref={canvasRef}
+        style={{ display: 'block', width: '100%', height: '100%', touchAction: 'none' }}
+      />
 
       {/* Top-left Legends & Hover OHLCV/Liquidity HUD */}
       <div className="vp-legend">
