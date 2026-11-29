@@ -1,0 +1,730 @@
+import type {
+  ConnectionStatus,
+  FootprintBar,
+  HeatmapColumn,
+  Instrument,
+  OrderBookLevel,
+  OrderBookState,
+  OrderBubble,
+  Timeframe,
+  TradeTick,
+} from '../types/market';
+import { quantizePrice, TIMEFRAME_MS } from './instruments';
+import { applyTradeToBar, synthesizeBarClusters } from './orderflowEngine';
+
+export interface FeedCallbacks {
+  onBars: (bars: FootprintBar[]) => void;
+  onOrderBook: (book: OrderBookState | null) => void;
+  onTrades: (trades: TradeTick[]) => void;
+  onHeatmap: (cols: HeatmapColumn[]) => void;
+  onBubbles: (bubbles: OrderBubble[]) => void;
+  onStatus: (status: ConnectionStatus, note?: string) => void;
+  onMarketState?: (state: 'LIVE' | 'CLOSED' | 'SIMULATED') => void;
+}
+
+export class MarketFeedManager {
+  private ws: WebSocket | null = null;
+  private simTimer: number | null = null;
+  private pollTimer: number | null = null;
+  private disposed = false;
+
+  private bars: FootprintBar[] = [];
+  private trades: TradeTick[] = [];
+  private heatmapCols: HeatmapColumn[] = [];
+  private bubbles: OrderBubble[] = [];
+
+  private instrument: Instrument;
+  private timeframe: Timeframe;
+  private priceStep: number;
+  private forceSim: boolean;
+  private polygonKey: string;
+  private callbacks: FeedCallbacks;
+
+  private simPrice: number;
+  private simTrend = 0;
+  private lastHeatmapEmit = 0;
+
+  constructor(
+    instrument: Instrument,
+    timeframe: Timeframe,
+    priceStep: number,
+    callbacks: FeedCallbacks,
+    options?: { forceSim?: boolean; polygonKey?: string }
+  ) {
+    this.instrument = instrument;
+    this.timeframe = timeframe;
+    this.priceStep = priceStep;
+    this.callbacks = callbacks;
+    this.forceSim = options?.forceSim ?? false;
+    this.polygonKey = options?.polygonKey?.trim() ?? '';
+    this.simPrice = instrument.basePrice;
+  }
+
+  public start(): void {
+    this.disposed = false;
+    if (this.forceSim) {
+      this.startSimulatorFeed('Practice / Replay Simulator');
+      return;
+    }
+    if (this.instrument.source === 'binance' && this.instrument.binanceSymbol) {
+      this.startBinanceFeed(this.instrument.binanceSymbol);
+    } else if (this.instrument.source === 'yahoo' && this.instrument.yahooSymbol) {
+      this.startYahooFeed(this.instrument.yahooSymbol);
+    } else {
+      this.startSimulatorFeed();
+    }
+  }
+
+  public stop(): void {
+    this.disposed = true;
+    if (this.ws) {
+      this.ws.onclose = null;
+      this.ws.onerror = null;
+      this.ws.onmessage = null;
+      this.ws.close();
+      this.ws = null;
+    }
+    if (this.simTimer !== null) {
+      window.clearInterval(this.simTimer);
+      this.simTimer = null;
+    }
+    if (this.pollTimer !== null) {
+      window.clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+  }
+
+  private seedHeatmapAndBubblesFromBars(bars: FootprintBar[]): void {
+    const cols: HeatmapColumn[] = [];
+    const bubbles: OrderBubble[] = [];
+    const avgVol =
+      bars.reduce((a, b) => a + b.volume, 0) / Math.max(1, bars.length);
+
+    const sessionLow = Math.min(...bars.map((b) => b.low));
+    const sessionHigh = Math.max(...bars.map((b) => b.high));
+    const qSessionLow = quantizePrice(sessionLow - this.priceStep * 8, this.priceStep);
+    const qSessionHigh = quantizePrice(sessionHigh + this.priceStep * 8, this.priceStep);
+
+    // Build persistent institutional resting walls above & below current price
+    const persistentWalls = new Map<number, number>();
+    let idxCounter = 0;
+    for (let p = qSessionLow; p <= qSessionHigh + this.priceStep * 0.001; p += this.priceStep) {
+      const qp = quantizePrice(p, this.priceStep);
+      idxCounter++;
+      if (idxCounter % 4 === 0 || Math.round(qp) % 5 === 0) {
+        persistentWalls.set(qp, avgVol * (0.45 + Math.random() * 0.95));
+      }
+    }
+
+    for (const bar of bars) {
+      const levels = new Map<number, number>();
+
+      for (let p = qSessionLow; p <= qSessionHigh + this.priceStep * 0.001; p += this.priceStep) {
+        const qp = quantizePrice(p, this.priceStep);
+        const cell = bar.clusters.get(qp);
+        const wallLiq = persistentWalls.get(qp) ?? 0;
+
+        // If price traded through a resting wall, reduce it slightly
+        if (qp >= bar.low && qp <= bar.high && wallLiq > 0) {
+          persistentWalls.set(qp, wallLiq * 0.72);
+        }
+
+        const baseLiq = cell ? cell.totalVol * 1.15 : avgVol * 0.05;
+        const totalLiq = baseLiq + wallLiq;
+        if (totalLiq > avgVol * 0.08) {
+          levels.set(qp, totalLiq);
+        }
+
+        if (cell && cell.totalVol > avgVol * 0.34 && bubbles.length < 55) {
+          bubbles.push({
+            id: `hist-${bar.time}-${qp}`,
+            time: bar.time,
+            price: qp,
+            size: cell.totalVol,
+            side: cell.askVol >= cell.bidVol ? 'buy' : 'sell',
+            isWhale: true,
+          });
+        }
+      }
+      cols.push({ time: bar.time, levels });
+    }
+
+    this.heatmapCols = cols;
+    this.bubbles = bubbles;
+    this.callbacks.onHeatmap([...this.heatmapCols]);
+    this.callbacks.onBubbles([...this.bubbles]);
+  }
+
+  private updateHeatmapWithBook(
+    bids: OrderBookLevel[],
+    asks: OrderBookLevel[],
+    allBids?: [string, string][],
+    allAsks?: [string, string][]
+  ): void {
+    const lastBar = this.bars[this.bars.length - 1];
+    if (!lastBar) return;
+
+    // Preserve any far-away historical levels and overlay fresh deep order book buckets
+    const prevCol = this.heatmapCols.find((c) => c.time === lastBar.time);
+    const levels = new Map<number, number>(prevCol ? prevCol.levels : []);
+
+    const bidSource = allBids
+      ? allBids.map(([p, q]) => ({ price: parseFloat(p), size: parseFloat(q) }))
+      : bids;
+    const askSource = allAsks
+      ? allAsks.map(([p, q]) => ({ price: parseFloat(p), size: parseFloat(q) }))
+      : asks;
+
+    const bucketTotals = new Map<number, number>();
+    for (const b of bidSource) {
+      const qp = quantizePrice(b.price, this.priceStep);
+      bucketTotals.set(qp, (bucketTotals.get(qp) ?? 0) + b.size);
+    }
+    for (const a of askSource) {
+      const qp = quantizePrice(a.price, this.priceStep);
+      bucketTotals.set(qp, (bucketTotals.get(qp) ?? 0) + a.size);
+    }
+    for (const [qp, sz] of bucketTotals.entries()) {
+      levels.set(qp, sz);
+    }
+
+    const existingIdx = this.heatmapCols.findIndex((c) => c.time === lastBar.time);
+    if (existingIdx >= 0) {
+      this.heatmapCols[existingIdx] = { time: lastBar.time, levels };
+    } else {
+      this.heatmapCols = [...this.heatmapCols.slice(-59), { time: lastBar.time, levels }];
+    }
+
+    const now = Date.now();
+    if (now - this.lastHeatmapEmit >= 500) {
+      this.lastHeatmapEmit = now;
+      this.callbacks.onHeatmap([...this.heatmapCols]);
+    }
+  }
+
+  private async startYahooFeed(yahooSym: string): Promise<void> {
+    this.callbacks.onStatus('connecting');
+    // Always fetch 5d so weekend/pre-market sessions still have the last real trading session bars
+    const range = '5d';
+
+    const fetchChart = async (): Promise<{ bars: FootprintBar[]; marketState: string }> => {
+      const res = await fetch(
+        `/api/yahoo/chart?symbol=${encodeURIComponent(yahooSym)}&interval=${encodeURIComponent(
+          this.timeframe
+        )}&range=${range}`
+      );
+      if (!res.ok) throw new Error('Yahoo proxy error');
+      const json = await res.json();
+      const result = json?.chart?.result?.[0];
+      if (!result) throw new Error('Empty Yahoo result');
+
+      const marketState: string = result.meta?.marketState ?? 'CLOSED';
+      const timestamps: number[] = result.timestamp ?? [];
+      const quote = result.indicators?.quote?.[0] ?? {};
+      const opens: number[] = quote.open ?? [];
+      const highs: number[] = quote.high ?? [];
+      const lows: number[] = quote.low ?? [];
+      const closes: number[] = quote.close ?? [];
+      const volumes: number[] = quote.volume ?? [];
+
+      const parsed: FootprintBar[] = [];
+      let cumDelta = 0;
+
+      for (let i = 0; i < timestamps.length; i++) {
+        const o = opens[i];
+        const h = highs[i];
+        const l = lows[i];
+        const c = closes[i];
+        if (o == null || h == null || l == null || c == null || !Number.isFinite(c)) {
+          continue;
+        }
+        const rawVol =
+          volumes[i] && volumes[i] > 0 ? volumes[i] : this.instrument.whaleThreshold * 12;
+        const rangeBar = Math.max(this.instrument.tickSize, h - l);
+        const closePos = (c - l) / rangeBar;
+        const buyVol = rawVol * (0.35 + 0.35 * closePos);
+
+        const bar = synthesizeBarClusters(
+          timestamps[i] * 1000,
+          o,
+          h,
+          l,
+          c,
+          rawVol,
+          buyVol,
+          this.priceStep,
+          cumDelta
+        );
+        cumDelta = bar.cumDelta;
+        parsed.push(bar);
+      }
+      return { bars: parsed.slice(-55), marketState };
+    };
+
+    try {
+      const { bars: initialBars, marketState } = await fetchChart();
+      if (this.disposed || initialBars.length === 0) {
+        if (!this.disposed) this.startSimulatorFeed('Yahoo returned empty bars — Simulator');
+        return;
+      }
+
+      this.bars = initialBars;
+      this.simPrice = initialBars[initialBars.length - 1].close;
+      this.callbacks.onBars([...this.bars]);
+      this.seedHeatmapAndBubblesFromBars(this.bars);
+
+      const isMarketOpen =
+        marketState === 'REGULAR' || marketState === 'PRE' || marketState === 'POST';
+
+      if (!isMarketOpen) {
+        // Weekend / Market Closed: show real last session data honestly, NO fake ticks!
+        this.callbacks.onMarketState?.('CLOSED');
+        this.callbacks.onStatus(
+          'simulated',
+          `${yahooSym} Market Closed (${marketState}) — Showing Last Session`
+        );
+        this.callbacks.onOrderBook(null);
+        this.callbacks.onTrades([]);
+        return;
+      }
+
+      this.callbacks.onMarketState?.('LIVE');
+      this.callbacks.onStatus('live', `Yahoo ${marketState} (${yahooSym})`);
+
+      // Optional Polygon.io live WebSocket if user configured a key
+      if (this.polygonKey && !yahooSym.includes('=')) {
+        this.connectPolygonWs(yahooSym, this.polygonKey);
+      }
+
+      // Poll Yahoo every 5s during open session
+      this.pollTimer = window.setInterval(async () => {
+        if (this.disposed) return;
+        try {
+          const fresh = await fetchChart();
+          if (this.disposed || fresh.bars.length === 0) return;
+          this.simPrice = fresh.bars[fresh.bars.length - 1].close;
+          this.bars = fresh.bars;
+          this.callbacks.onBars([...this.bars]);
+        } catch {
+          // Keep existing bars on transient poll error
+        }
+      }, 5000);
+    } catch {
+      if (!this.disposed) {
+        this.startSimulatorFeed('Yahoo unreachable — using Simulator');
+      }
+    }
+  }
+
+  private connectPolygonWs(symbol: string, apiKey: string): void {
+    try {
+      const ws = new WebSocket('wss://socket.polygon.io/stocks');
+      this.ws = ws;
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ action: 'auth', params: apiKey }));
+        ws.send(JSON.stringify({ action: 'subscribe', params: `T.${symbol},Q.${symbol}` }));
+      };
+      ws.onmessage = (ev) => {
+        if (this.disposed) return;
+        try {
+          const arr = JSON.parse(ev.data);
+          if (!Array.isArray(arr)) return;
+          for (const msg of arr) {
+            if (msg.ev === 'T') {
+              const price = Number(msg.p);
+              const size = Number(msg.s);
+              const time = Number(msg.t);
+              this.ingestTrade({
+                id: `poly-${time}-${Math.random().toString(36).slice(2, 6)}`,
+                time,
+                price,
+                size,
+                side: price >= this.simPrice ? 'buy' : 'sell',
+                isWhale: size >= this.instrument.whaleThreshold,
+              });
+              this.simPrice = price;
+            }
+          }
+        } catch {
+          // ignore
+        }
+      };
+    } catch {
+      // ignore
+    }
+  }
+
+  private async startBinanceFeed(binanceSym: string): Promise<void> {
+    this.callbacks.onStatus('connecting');
+    const upperSym = binanceSym.toUpperCase();
+
+    try {
+      const [klinesRes, depthRes, tradesRes] = await Promise.all([
+        fetch(
+          `https://api.binance.com/api/v3/klines?symbol=${upperSym}&interval=${this.timeframe}&limit=45`
+        ),
+        fetch(`https://api.binance.com/api/v3/depth?symbol=${upperSym}&limit=500`),
+        fetch(`https://api.binance.com/api/v3/aggTrades?symbol=${upperSym}&limit=60`),
+      ]);
+
+      if (!klinesRes.ok || !depthRes.ok || !tradesRes.ok) {
+        throw new Error('Binance REST returned non-200');
+      }
+
+      if (this.disposed) return;
+
+      const klinesData: any[][] = await klinesRes.json();
+      const depthData: { bids: [string, string][]; asks: [string, string][] } =
+        await depthRes.json();
+      const tradesData: any[] = await tradesRes.json();
+
+      let cumDelta = 0;
+      this.bars = klinesData.map((k) => {
+        const time = Number(k[0]);
+        const open = parseFloat(k[1]);
+        const high = parseFloat(k[2]);
+        const low = parseFloat(k[3]);
+        const close = parseFloat(k[4]);
+        const volume = parseFloat(k[5]);
+        const buyVol = parseFloat(k[9]);
+        const bar = synthesizeBarClusters(
+          time,
+          open,
+          high,
+          low,
+          close,
+          volume,
+          buyVol,
+          this.priceStep,
+          cumDelta
+        );
+        cumDelta = bar.cumDelta;
+        return bar;
+      });
+
+      this.callbacks.onBars([...this.bars]);
+      this.seedHeatmapAndBubblesFromBars(this.bars);
+      this.emitBinanceDepth(depthData.bids, depthData.asks);
+
+      this.trades = tradesData
+        .slice()
+        .reverse()
+        .map((t) => {
+          const size = parseFloat(t.q);
+          return {
+            id: String(t.a),
+            time: Number(t.T),
+            price: parseFloat(t.p),
+            size,
+            side: t.m ? 'sell' : 'buy',
+            isWhale: size >= this.instrument.whaleThreshold,
+          };
+        });
+      this.callbacks.onTrades([...this.trades]);
+
+      const streamUrl = `wss://stream.binance.com:9443/stream?streams=${binanceSym}@aggTrade/${binanceSym}@depth20@100ms`;
+      const ws = new WebSocket(streamUrl);
+      this.ws = ws;
+
+      ws.onopen = () => {
+        if (!this.disposed) {
+          this.callbacks.onMarketState?.('LIVE');
+          this.callbacks.onStatus('live', 'Binance 24/7 Live L2 + Ticks');
+        }
+      };
+
+      ws.onmessage = (ev) => {
+        if (this.disposed) return;
+        try {
+          const msg = JSON.parse(ev.data);
+          const stream: string = msg.stream ?? '';
+          const data = msg.data;
+          if (!data) return;
+
+          if (stream.endsWith('@aggTrade')) {
+            const price = parseFloat(data.p);
+            const size = parseFloat(data.q);
+            const time = Number(data.T);
+            const side: 'buy' | 'sell' = data.m ? 'sell' : 'buy';
+
+            this.ingestTrade({
+              id: `${data.a}-${time}`,
+              time,
+              price,
+              size,
+              side,
+              isWhale: size >= this.instrument.whaleThreshold,
+            });
+          } else if (stream.includes('@depth20')) {
+            this.emitBinanceDepth(data.bids, data.asks);
+          }
+        } catch {
+          // Ignore malformed frame
+        }
+      };
+
+      ws.onerror = () => {
+        if (!this.disposed) {
+          this.stop();
+          this.startSimulatorFeed('Binance WS unavailable — using Simulator');
+        }
+      };
+
+      ws.onclose = () => {
+        if (!this.disposed) {
+          this.callbacks.onStatus('error', 'Stream closed');
+        }
+      };
+    } catch {
+      if (!this.disposed) {
+        this.startSimulatorFeed('Binance unreachable — using Simulator');
+      }
+    }
+  }
+
+  private emitBinanceDepth(rawBids: [string, string][], rawAsks: [string, string][]): void {
+    let bidTotal = 0;
+    const bids: OrderBookLevel[] = rawBids.slice(0, 18).map(([p, q]) => {
+      const size = parseFloat(q);
+      bidTotal += size;
+      return { price: parseFloat(p), size, total: bidTotal };
+    });
+
+    let askTotal = 0;
+    const asks: OrderBookLevel[] = rawAsks.slice(0, 18).map(([p, q]) => {
+      const size = parseFloat(q);
+      askTotal += size;
+      return { price: parseFloat(p), size, total: askTotal };
+    });
+
+    const bestBid = bids[0]?.price ?? 0;
+    const bestAsk = asks[0]?.price ?? 0;
+    const midPrice = bestBid && bestAsk ? (bestBid + bestAsk) / 2 : bestBid || bestAsk;
+    const spread = bestBid && bestAsk ? Math.max(0, bestAsk - bestBid) : 0;
+
+    this.callbacks.onOrderBook({
+      bids,
+      asks,
+      midPrice,
+      spread,
+      lastUpdate: Date.now(),
+    });
+    this.updateHeatmapWithBook(bids, asks, rawBids, rawAsks);
+  }
+
+  private ingestTrade(tick: TradeTick): void {
+    this.trades = [tick, ...this.trades].slice(0, 120);
+    this.callbacks.onTrades(this.trades);
+
+    const tfMs = TIMEFRAME_MS[this.timeframe];
+    const barTime = Math.floor(tick.time / tfMs) * tfMs;
+    const lastBar = this.bars[this.bars.length - 1];
+
+    if (!lastBar || barTime > lastBar.time) {
+      const prevCumDelta = lastBar ? lastBar.cumDelta : 0;
+      const open = lastBar ? lastBar.close : tick.price;
+      const newBar = synthesizeBarClusters(
+        barTime,
+        open,
+        Math.max(open, tick.price),
+        Math.min(open, tick.price),
+        tick.price,
+        0,
+        0,
+        this.priceStep,
+        prevCumDelta
+      );
+      const updated = applyTradeToBar(
+        newBar,
+        tick.price,
+        tick.size,
+        tick.side,
+        this.priceStep,
+        prevCumDelta
+      );
+      this.bars = [...this.bars.slice(-59), updated];
+    } else {
+      const prevCumDelta =
+        this.bars.length >= 2 ? this.bars[this.bars.length - 2].cumDelta : 0;
+      const updated = applyTradeToBar(
+        lastBar,
+        tick.price,
+        tick.size,
+        tick.side,
+        this.priceStep,
+        prevCumDelta
+      );
+      this.bars = [...this.bars.slice(0, -1), updated];
+    }
+
+    if (tick.isWhale) {
+      this.bubbles = [
+        ...this.bubbles.slice(-79),
+        {
+          id: tick.id,
+          time: barTime,
+          price: quantizePrice(tick.price, this.priceStep),
+          size: tick.size,
+          side: tick.side,
+          isWhale: true,
+        },
+      ];
+      this.callbacks.onBubbles(this.bubbles);
+    }
+
+    this.callbacks.onBars(this.bars);
+  }
+
+  private startSimulatorFeed(note?: string): void {
+    this.callbacks.onMarketState?.('SIMULATED');
+    this.callbacks.onStatus('simulated', note ?? 'Order-Flow Simulator');
+    const tfMs = TIMEFRAME_MS[this.timeframe];
+    const now = Date.now();
+    const currentBarStart = Math.floor(now / tfMs) * tfMs;
+    const barCount = 42;
+
+    let price = this.instrument.basePrice;
+    let cumDelta = 0;
+    const histBars: FootprintBar[] = [];
+
+    for (let i = barCount - 1; i >= 0; i--) {
+      const t = currentBarStart - i * tfMs;
+      const open = price;
+      const volScale = this.instrument.whaleThreshold * 8;
+      const drift = (Math.random() - 0.49) * this.priceStep * 4.5;
+      const close = quantizePrice(open + drift, this.instrument.tickSize);
+      const wickUp = Math.random() * this.priceStep * 3.5;
+      const wickDown = Math.random() * this.priceStep * 3.5;
+      const high = quantizePrice(Math.max(open, close) + wickUp, this.instrument.tickSize);
+      const low = quantizePrice(Math.min(open, close) - wickDown, this.instrument.tickSize);
+      const volume = volScale * (0.6 + Math.random() * 1.4);
+      const bullRatio = close >= open ? 0.52 + Math.random() * 0.16 : 0.32 + Math.random() * 0.16;
+      const buyVol = volume * bullRatio;
+
+      const bar = synthesizeBarClusters(
+        t,
+        open,
+        high,
+        low,
+        close,
+        volume,
+        buyVol,
+        this.priceStep,
+        cumDelta
+      );
+      cumDelta = bar.cumDelta;
+      histBars.push(bar);
+      price = close;
+    }
+
+    this.simPrice = price;
+    this.bars = histBars;
+    this.callbacks.onBars([...this.bars]);
+    this.seedHeatmapAndBubblesFromBars(this.bars);
+
+    const seedTrades: TradeTick[] = [];
+    for (let i = 0; i < 40; i++) {
+      const side: 'buy' | 'sell' = Math.random() > 0.48 ? 'buy' : 'sell';
+      const isWhale = Math.random() > 0.9;
+      const size = this.randomSimSize(isWhale);
+      seedTrades.push({
+        id: `sim-init-${i}`,
+        time: now - i * 450,
+        price: quantizePrice(
+          this.simPrice + (Math.random() - 0.5) * this.priceStep * 2,
+          this.instrument.tickSize
+        ),
+        size,
+        side,
+        isWhale,
+      });
+    }
+    this.trades = seedTrades;
+    this.callbacks.onTrades(this.trades);
+    this.emitSimOrderBook();
+
+    this.simTimer = window.setInterval(() => {
+      if (this.disposed) return;
+
+      if (Math.random() < 0.08) {
+        this.simTrend = (Math.random() - 0.5) * 0.35;
+      }
+
+      const side: 'buy' | 'sell' =
+        Math.random() < 0.5 + this.simTrend ? 'buy' : 'sell';
+      const isWhale = Math.random() > 0.92;
+      const size = this.randomSimSize(isWhale);
+
+      const moveSteps = isWhale
+        ? (side === 'buy' ? 1 : -1) * (1 + Math.floor(Math.random() * 2))
+        : Math.random() < 0.35
+        ? side === 'buy'
+          ? 1
+          : -1
+        : 0;
+
+      this.simPrice = quantizePrice(
+        Math.max(this.instrument.tickSize, this.simPrice + moveSteps * this.instrument.tickSize),
+        this.instrument.tickSize
+      );
+
+      this.ingestTrade({
+        id: `sim-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        time: Date.now(),
+        price: this.simPrice,
+        size,
+        side,
+        isWhale,
+      });
+
+      this.emitSimOrderBook();
+    }, 220);
+  }
+
+  private randomSimSize(isWhale: boolean): number {
+    const base = this.instrument.whaleThreshold;
+    const raw = isWhale
+      ? base * (1.1 + Math.random() * 2.2)
+      : base * (0.04 + Math.random() * 0.45);
+    const factor = Math.pow(10, this.instrument.volDecimals);
+    return Math.max(1 / factor, Math.round(raw * factor) / factor);
+  }
+
+  private emitSimOrderBook(): void {
+    const tick = this.instrument.tickSize;
+    const mid = this.simPrice;
+    const baseSize = this.instrument.whaleThreshold * 0.8;
+
+    const bids: OrderBookLevel[] = [];
+    const asks: OrderBookLevel[] = [];
+    let bidTotal = 0;
+    let askTotal = 0;
+
+    for (let i = 1; i <= 18; i++) {
+      const bidPrice = quantizePrice(mid - i * tick, tick);
+      const askPrice = quantizePrice(mid + i * tick, tick);
+
+      const bidWall = Math.round(bidPrice) % 5 === 0 ? 2.6 : 1;
+      const askWall = Math.round(askPrice) % 5 === 0 ? 2.6 : 1;
+
+      const factor = Math.pow(10, this.instrument.volDecimals);
+      const bSize = Math.round(baseSize * (0.3 + Math.random() * 1.4) * bidWall * factor) / factor;
+      const aSize = Math.round(baseSize * (0.3 + Math.random() * 1.4) * askWall * factor) / factor;
+
+      bidTotal += bSize;
+      askTotal += aSize;
+
+      bids.push({ price: bidPrice, size: bSize, total: bidTotal });
+      asks.push({ price: askPrice, size: aSize, total: askTotal });
+    }
+
+    this.callbacks.onOrderBook({
+      bids,
+      asks,
+      midPrice: mid,
+      spread: tick * 2,
+      lastUpdate: Date.now(),
+    });
+    this.updateHeatmapWithBook(bids, asks);
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "version": 2,
+  "rewrites": [
+    { "source": "/api/yahoo/chart", "destination": "/api/yahoo/chart" },
+    { "source": "/api/nasdaq/options", "destination": "/api/nasdaq/options" },
+    { "source": "/api/deribit/options", "destination": "/api/deribit/options" },
+    { "source": "/(.*)", "destination": "/index.html" }
+  ]
+}

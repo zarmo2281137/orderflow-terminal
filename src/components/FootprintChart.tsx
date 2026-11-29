@@ -1,0 +1,1099 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  AmtAnalysis,
+  FootprintBar,
+  FootprintMode,
+  GexSummary,
+  HeatmapColumn,
+  Instrument,
+  OrderBookState,
+  OrderBubble,
+  VolumeProfileResult,
+} from '../types/market';
+import { quantizePrice } from '../services/instruments';
+
+interface FootprintChartProps {
+  bars: FootprintBar[];
+  book: OrderBookState | null;
+  heatmapCols: HeatmapColumn[];
+  bubbles: OrderBubble[];
+  vp: VolumeProfileResult;
+  amt: AmtAnalysis;
+  gex: GexSummary | null;
+  instrument: Instrument;
+  priceStep: number;
+  mode: FootprintMode;
+  showClusters: boolean;
+  showVolumeProfile: boolean;
+  showImbalances: boolean;
+  showCvd: boolean;
+  showHeatmap: boolean;
+  showBubbles: boolean;
+  showAmt: boolean;
+  showGex: boolean;
+}
+
+function formatCompact(val: number, decimals: number): string {
+  const abs = Math.abs(val);
+  if (abs >= 1_000_000) return `${(val / 1_000_000).toFixed(1)}M`;
+  if (abs >= 1000) return `${(val / 1000).toFixed(1)}k`;
+  if (abs >= 100) return val.toFixed(0);
+  if (decimals === 0) return Math.round(val).toString();
+  return val.toFixed(Math.min(decimals, 2));
+}
+
+function formatTime(ts: number): string {
+  const d = new Date(ts);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function heatmapColor(intensity: number): string {
+  // Classic Bookmap / Sierra Chart colormap: navy -> royal blue -> cyan -> yellow -> orange
+  const t = Math.min(1, Math.max(0, intensity));
+  if (t < 0.25) {
+    const a = t / 0.25;
+    return `rgba(26, 35, 126, ${0.15 + a * 0.25})`;
+  }
+  if (t < 0.55) {
+    const a = (t - 0.25) / 0.3;
+    return `rgba(3, 169, 244, ${0.35 + a * 0.3})`;
+  }
+  if (t < 0.8) {
+    const a = (t - 0.55) / 0.25;
+    return `rgba(255, 214, 0, ${0.55 + a * 0.3})`;
+  }
+  const a = (t - 0.8) / 0.2;
+  return `rgba(255, 109, 0, ${0.75 + a * 0.25})`;
+}
+
+export const FootprintChart: React.FC<FootprintChartProps> = ({
+  bars,
+  book,
+  heatmapCols,
+  bubbles,
+  vp,
+  amt,
+  gex,
+  instrument,
+  priceStep,
+  mode,
+  showClusters,
+  showVolumeProfile,
+  showImbalances,
+  showCvd,
+  showHeatmap,
+  showBubbles,
+  showAmt,
+  showGex,
+}) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  const [size, setSize] = useState({ width: 900, height: 560 });
+  const [barWidth, setBarWidth] = useState(74);
+  const [scrollOffset, setScrollOffset] = useState(0);
+  const [priceScaleZoom, setPriceScaleZoom] = useState(1.0); // <1 = zoom out, >1 = zoom in
+  const [priceOffset, setPriceOffset] = useState(0); // vertical pan in price units
+  const [cursorStyle, setCursorStyle] = useState<'crosshair' | 'ns-resize' | 'ew-resize' | 'grabbing'>('crosshair');
+  const [mousePos, setMousePos] = useState<{ x: number; y: number } | null>(null);
+  const [hoverInfo, setHoverInfo] = useState<{
+    bar: FootprintBar;
+    price: number;
+    restingLiq: number | null;
+  } | null>(null);
+
+  const dragRef = useRef<{
+    mode: 'none' | 'pan' | 'priceZoom' | 'timeZoom';
+    startX: number;
+    startY: number;
+    startOffset: number;
+    startPriceOffset: number;
+    startPriceZoom: number;
+    startBarWidth: number;
+    priceRangeAtStart: number;
+  }>({
+    mode: 'none',
+    startX: 0,
+    startY: 0,
+    startOffset: 0,
+    startPriceOffset: 0,
+    startPriceZoom: 1,
+    startBarWidth: 74,
+    priceRangeAtStart: 10,
+  });
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const { width, height } = entry.contentRect;
+        if (width > 0 && height > 0) {
+          setSize({ width: Math.floor(width), height: Math.floor(height) });
+        }
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Reset vertical pan/zoom when switching instruments
+  useEffect(() => {
+    setPriceScaleZoom(1.0);
+    setPriceOffset(0);
+    setScrollOffset(0);
+  }, [instrument.symbol]);
+
+  const heatmapMap = useMemo(() => {
+    const map = new Map<number, Map<number, number>>();
+    const allVals: number[] = [];
+    for (const col of heatmapCols) {
+      map.set(col.time, col.levels);
+      for (const v of col.levels.values()) {
+        if (v > 0) allVals.push(v);
+      }
+    }
+    // Use 96th percentile as maxLiq so single-tick flash orders don't cause global brightness flicker
+    let maxLiq = 1;
+    if (allVals.length > 0) {
+      allVals.sort((a, b) => a - b);
+      const idx = Math.min(allVals.length - 1, Math.floor(allVals.length * 0.96));
+      maxLiq = Math.max(1, allVals[idx]);
+    }
+    return { map, maxLiq };
+  }, [heatmapCols]);
+
+  const layout = useMemo(() => {
+    const W = size.width;
+    const H = size.height;
+    const priceAxisW = 78;
+    const timeAxisH = 24;
+    const cvdPaneH = showCvd ? 102 : 0;
+    const mainH = Math.max(120, H - timeAxisH - cvdPaneH);
+    const vpWidth = showVolumeProfile ? Math.min(105, Math.floor((W - priceAxisW) * 0.14)) : 0;
+    const gexWidth = showGex && gex ? 68 : 0;
+    const openOrdersReserve = showBubbles ? 52 : 0;
+    const plotW = Math.max(100, W - priceAxisW - vpWidth - gexWidth - openOrdersReserve);
+    return { W, H, priceAxisW, timeAxisH, cvdPaneH, mainH, vpWidth, gexWidth, openOrdersReserve, plotW };
+  }, [size, showCvd, showVolumeProfile, showGex, gex, showBubbles]);
+
+  const computePriceBounds = (visibleBars: FootprintBar[]) => {
+    let minP = Infinity;
+    let maxP = -Infinity;
+    for (const b of visibleBars) {
+      if (b.low < minP) minP = b.low;
+      if (b.high > maxP) maxP = b.high;
+    }
+    if (!Number.isFinite(minP) || !Number.isFinite(maxP)) {
+      return { minP: 0, maxP: 1, priceRange: 1 };
+    }
+    const basePad = showHeatmap
+      ? Math.max(priceStep * 6, (maxP - minP) * 0.25)
+      : Math.max(priceStep * 2, (maxP - minP) * 0.14);
+    const rawMin = minP - basePad;
+    const rawMax = maxP + basePad;
+    const mid = (rawMin + rawMax) / 2 + priceOffset;
+    const halfSpan = ((rawMax - rawMin) / 2) / Math.max(0.2, priceScaleZoom);
+    const adjMin = mid - halfSpan;
+    const adjMax = mid + halfSpan;
+    return {
+      minP: adjMin,
+      maxP: adjMax,
+      priceRange: Math.max(priceStep, adjMax - adjMin),
+    };
+  };
+
+  // Resize canvas buffer ONLY when container dimensions change (prevents flicker!)
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = size.width * dpr;
+    canvas.height = size.height * dpr;
+  }, [size]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const dpr = window.devicePixelRatio || 1;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const { W, H, priceAxisW, timeAxisH, cvdPaneH, mainH, vpWidth, gexWidth, openOrdersReserve, plotW } =
+      layout;
+
+    ctx.fillStyle = '#090d14';
+    ctx.fillRect(0, 0, W, H);
+
+    if (bars.length === 0) {
+      ctx.fillStyle = '#64748b';
+      ctx.font = '13px JetBrains Mono, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('Loading market data…', W / 2, H / 2);
+      return;
+    }
+
+    const visibleCount = Math.max(3, Math.floor(plotW / barWidth));
+    const maxOffset = Math.max(0, bars.length - visibleCount);
+    const clampedOffset = Math.min(maxOffset, Math.max(0, scrollOffset));
+    const endIdx = bars.length - clampedOffset;
+    const startIdx = Math.max(0, endIdx - visibleCount);
+    const visibleBars = bars.slice(startIdx, endIdx);
+
+    let maxCellVol = 1;
+    for (const b of visibleBars) {
+      for (const c of b.clusters.values()) {
+        if (c.totalVol > maxCellVol) maxCellVol = c.totalVol;
+      }
+    }
+
+    const { minP, priceRange } = computePriceBounds(visibleBars);
+    const priceToY = (p: number) => mainH - ((p - minP) / priceRange) * mainH;
+    const yToPrice = (y: number) => minP + ((mainH - y) / mainH) * priceRange;
+    const stepPx = Math.max(6, Math.abs(priceToY(minP) - priceToY(minP + priceStep)));
+
+    // 1. Liquidity Heatmap (including levels above & below current price)
+    if (showHeatmap && heatmapMap.map.size > 0) {
+      const cellH = Math.max(4, stepPx);
+      const labeledLevels = new Set<string>();
+
+      visibleBars.forEach((bar, i) => {
+        const levels = heatmapMap.map.get(bar.time);
+        if (!levels) return;
+        const x = i * barWidth;
+        for (const [p, liq] of levels.entries()) {
+          const y = priceToY(p) - cellH / 2;
+          if (y + cellH < 0 || y > mainH) continue;
+          const intensity = liq / heatmapMap.maxLiq;
+          if (intensity < 0.08) continue;
+
+          ctx.fillStyle = heatmapColor(intensity);
+          ctx.fillRect(x, y, barWidth, cellH);
+
+          if (intensity >= 0.56 && cellH >= 10 && barWidth >= 38) {
+            const key = `${Math.floor(i / 2)}-${p}`;
+            if (!labeledLevels.has(key)) {
+              labeledLevels.add(key);
+              ctx.fillStyle = intensity >= 0.76 ? '#fef08a' : '#e0f2fe';
+              ctx.font = 'bold 9px JetBrains Mono, monospace';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(
+                formatCompact(liq, instrument.volDecimals),
+                x + barWidth / 2,
+                y + cellH / 2
+              );
+            }
+          }
+        }
+      });
+    }
+
+    // 2. Grid lines & Price Axis
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.07)';
+    ctx.lineWidth = 1;
+    const gridSteps = 8;
+    for (let i = 0; i <= gridSteps; i++) {
+      const p = minP + (priceRange * i) / gridSteps;
+      const y = Math.round(priceToY(p)) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(W - priceAxisW, y);
+      ctx.stroke();
+
+      ctx.fillStyle = '#64748b';
+      ctx.font = '11px JetBrains Mono, monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(p.toFixed(instrument.priceDecimals), W - priceAxisW + 8, y + 3);
+    }
+
+    // 3. Volume Profile Value Area & POC
+    if (showVolumeProfile && vp.levels.length > 0) {
+      const yVah = priceToY(vp.vah);
+      const yVal = priceToY(vp.val);
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.045)';
+      ctx.fillRect(0, yVah, W - priceAxisW, Math.max(2, yVal - yVah));
+
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+      ctx.beginPath();
+      ctx.moveTo(0, yVah);
+      ctx.lineTo(W - priceAxisW, yVah);
+      ctx.moveTo(0, yVal);
+      ctx.lineTo(W - priceAxisW, yVal);
+      ctx.stroke();
+
+      const yPoc = priceToY(vp.pocPrice);
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.7)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(0, yPoc);
+      ctx.lineTo(W - priceAxisW, yPoc);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 4. AMT Overlays
+    if (showAmt && amt.ibHigh > 0) {
+      ctx.save();
+      const yIbh = priceToY(amt.ibHigh);
+      const yIbl = priceToY(amt.ibLow);
+      ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = 'rgba(168, 85, 247, 0.65)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, yIbh);
+      ctx.lineTo(W - priceAxisW, yIbh);
+      ctx.moveTo(0, yIbl);
+      ctx.lineTo(W - priceAxisW, yIbl);
+      ctx.stroke();
+
+      ctx.fillStyle = '#c084fc';
+      ctx.font = '10px JetBrains Mono, monospace';
+      ctx.textAlign = 'left';
+      if (yIbh > 12 && yIbh < mainH - 10) ctx.fillText('IBH', 6, yIbh - 4);
+      if (yIbl > 12 && yIbl < mainH - 10) ctx.fillText('IBL', 6, yIbl + 11);
+
+      ctx.fillStyle = 'rgba(168, 85, 247, 0.08)';
+      for (const sp of amt.singlePrints) {
+        const yTop = priceToY(sp.high);
+        const yBot = priceToY(sp.low);
+        ctx.fillRect(0, yTop, plotW, Math.max(3, yBot - yTop));
+      }
+
+      ctx.setLineDash([2, 4]);
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.45)';
+      for (const npoc of amt.nakedPocs) {
+        const yN = priceToY(npoc);
+        if (yN > 4 && yN < mainH - 4) {
+          ctx.beginPath();
+          ctx.moveTo(0, yN);
+          ctx.lineTo(plotW, yN);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+
+      const vwapSlice = amt.vwapPoints.slice(startIdx, endIdx);
+      if (vwapSlice.length > 1) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(248, 250, 252, 0.85)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        vwapSlice.forEach((pt, i) => {
+          const x = i * barWidth + barWidth / 2;
+          const y = priceToY(pt.vwap);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+
+        ctx.setLineDash([3, 3]);
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        vwapSlice.forEach((pt, i) => {
+          const x = i * barWidth + barWidth / 2;
+          const y = priceToY(pt.upper1);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+        ctx.beginPath();
+        vwapSlice.forEach((pt, i) => {
+          const x = i * barWidth + barWidth / 2;
+          const y = priceToY(pt.lower1);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 5. GEX Levels
+    if (showGex && gex) {
+      const drawGexLine = (price: number, color: string, label: string) => {
+        const y = priceToY(price);
+        if (y < 6 || y > mainH - 6) return;
+        ctx.save();
+        ctx.setLineDash([5, 3]);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(W - priceAxisW, y);
+        ctx.stroke();
+        ctx.fillStyle = color;
+        ctx.font = 'bold 10px JetBrains Mono, monospace';
+        ctx.textAlign = 'right';
+        ctx.fillText(`${label} ${price.toFixed(instrument.priceDecimals)}`, plotW - 6, y - 4);
+        ctx.restore();
+      };
+      drawGexLine(gex.callWall, '#22c55e', 'GEX CW');
+      drawGexLine(gex.putWall, '#f43f5e', 'GEX PW');
+      drawGexLine(gex.zeroGamma, '#e879f9', 'ZERO γ');
+    }
+
+    // 6. Candlesticks + Footprint Clusters
+    // Clean threshold: only render text if zoom is comfortable (prevents number soup)
+    const showText = showClusters && barWidth >= 62 && stepPx >= 14;
+    visibleBars.forEach((bar, i) => {
+      const slotX = i * barWidth;
+      const candleW = showClusters
+        ? Math.min(8, Math.max(4, Math.floor(barWidth * 0.12)))
+        : Math.min(18, Math.max(6, Math.floor(barWidth * 0.45)));
+      const candleX = showClusters ? slotX + 4 : slotX + (barWidth - candleW) / 2;
+      const clusterX = candleX + candleW + 3;
+      const clusterW = Math.max(12, barWidth - candleW - 10);
+
+      const isBull = bar.close >= bar.open;
+      const barCol = isBull ? '#26a69a' : '#ef5350';
+
+      const yHigh = priceToY(bar.high);
+      const yLow = priceToY(bar.low);
+      const yOpen = priceToY(bar.open);
+      const yClose = priceToY(bar.close);
+      if (yLow >= 0 && yHigh <= mainH) {
+        ctx.strokeStyle = barCol;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(candleX + candleW / 2, Math.max(0, yHigh));
+        ctx.lineTo(candleX + candleW / 2, Math.min(mainH, yLow));
+        ctx.stroke();
+
+        const bTop = Math.max(0, Math.min(yOpen, yClose));
+        const bBot = Math.min(mainH, Math.max(yOpen, yClose));
+        if (bBot > bTop) {
+          ctx.fillStyle = barCol;
+          ctx.fillRect(candleX, bTop, candleW, Math.max(2, bBot - bTop));
+        }
+      }
+
+      if (showClusters) {
+        const cellH = Math.max(3, stepPx - 1.5);
+        for (const cell of bar.clusters.values()) {
+          const cy = priceToY(cell.price) - cellH / 2;
+          if (cy + cellH < 0 || cy > mainH) continue;
+
+          const intensity = Math.min(1, cell.totalVol / maxCellVol);
+          const isPoc = Math.abs(cell.price - bar.pocPrice) < priceStep * 0.25;
+
+          if (mode === 'bidAsk') {
+            const halfW = clusterW / 2;
+            const askImb =
+              showImbalances && cell.askVol > cell.bidVol * 2.5 && cell.askVol > maxCellVol * 0.15;
+            const bidImb =
+              showImbalances && cell.bidVol > cell.askVol * 2.5 && cell.bidVol > maxCellVol * 0.15;
+
+            ctx.fillStyle = bidImb
+              ? 'rgba(239, 68, 68, 0.55)'
+              : `rgba(239, 68, 68, ${0.12 + intensity * 0.28})`;
+            ctx.fillRect(clusterX, cy, halfW - 1, cellH);
+
+            ctx.fillStyle = askImb
+              ? 'rgba(16, 185, 129, 0.55)'
+              : `rgba(16, 185, 129, ${0.12 + intensity * 0.28})`;
+            ctx.fillRect(clusterX + halfW, cy, halfW - 1, cellH);
+
+            if (isPoc) {
+              ctx.strokeStyle = '#f59e0b';
+              ctx.lineWidth = 1.2;
+              ctx.strokeRect(clusterX, cy, clusterW - 1, cellH);
+            }
+
+            if (showText) {
+              ctx.font = '10px JetBrains Mono, monospace';
+              ctx.textBaseline = 'middle';
+              ctx.fillStyle = bidImb ? '#fecaca' : '#cbd5e1';
+              ctx.textAlign = 'right';
+              ctx.fillText(
+                formatCompact(cell.bidVol, instrument.volDecimals),
+                clusterX + halfW - 3,
+                cy + cellH / 2
+              );
+
+              ctx.fillStyle = askImb ? '#a7f3d0' : '#cbd5e1';
+              ctx.textAlign = 'left';
+              ctx.fillText(
+                formatCompact(cell.askVol, instrument.volDecimals),
+                clusterX + halfW + 2,
+                cy + cellH / 2
+              );
+            }
+          } else if (mode === 'volume') {
+            const w = Math.max(2, clusterW * intensity);
+            ctx.fillStyle = isPoc
+              ? 'rgba(245, 158, 11, 0.55)'
+              : `rgba(56, 189, 248, ${0.18 + intensity * 0.45})`;
+            ctx.fillRect(clusterX, cy, w, cellH);
+            if (showText) {
+              ctx.font = '10px JetBrains Mono, monospace';
+              ctx.textBaseline = 'middle';
+              ctx.textAlign = 'left';
+              ctx.fillStyle = '#e2e8f0';
+              ctx.fillText(
+                formatCompact(cell.totalVol, instrument.volDecimals),
+                clusterX + 3,
+                cy + cellH / 2
+              );
+            }
+          } else {
+            const d = cell.delta;
+            const absD = Math.min(1, Math.abs(d) / (maxCellVol * 0.6));
+            ctx.fillStyle =
+              d >= 0
+                ? `rgba(16, 185, 129, ${0.15 + absD * 0.55})`
+                : `rgba(239, 68, 68, ${0.15 + absD * 0.55})`;
+            ctx.fillRect(clusterX, cy, clusterW - 1, cellH);
+            if (isPoc) {
+              ctx.strokeStyle = '#f59e0b';
+              ctx.lineWidth = 1;
+              ctx.strokeRect(clusterX, cy, clusterW - 1, cellH);
+            }
+            if (showText) {
+              ctx.font = '10px JetBrains Mono, monospace';
+              ctx.textBaseline = 'middle';
+              ctx.textAlign = 'center';
+              ctx.fillStyle = d >= 0 ? '#a7f3d0' : '#fecaca';
+              ctx.fillText(
+                `${d > 0 ? '+' : ''}${formatCompact(d, instrument.volDecimals)}`,
+                clusterX + clusterW / 2,
+                cy + cellH / 2
+              );
+            }
+          }
+        }
+      }
+
+      if (i % Math.max(1, Math.floor(75 / barWidth)) === 0) {
+        ctx.fillStyle = '#64748b';
+        ctx.font = '10px JetBrains Mono, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.fillText(formatTime(bar.time), slotX + barWidth / 2, H - timeAxisH + 6);
+      }
+    });
+
+    // 7. Order Bubbles (Whale Executed + Live Resting Open Orders)
+    if (showBubbles) {
+      const barTimeToIdx = new Map<number, number>();
+      visibleBars.forEach((b, idx) => barTimeToIdx.set(b.time, idx));
+      const maxBubbleSize = Math.max(
+        1,
+        ...bubbles.map((b) => b.size),
+        instrument.whaleThreshold * 2
+      );
+
+      for (const b of bubbles) {
+        const idx = barTimeToIdx.get(b.time);
+        if (idx === undefined) continue;
+        const cx = idx * barWidth + barWidth * 0.54;
+        const cy = priceToY(b.price);
+        if (cy < 12 || cy > mainH - 12) continue;
+
+        const r = Math.min(20, Math.max(9, 8 + Math.sqrt(b.size / maxBubbleSize) * 12));
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fillStyle =
+          b.side === 'buy' ? 'rgba(16, 185, 129, 0.30)' : 'rgba(239, 68, 68, 0.30)';
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = b.side === 'buy' ? '#34d399' : '#f87171';
+        ctx.stroke();
+
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = 'bold 9px JetBrains Mono, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(formatCompact(b.size, instrument.volDecimals), cx, cy);
+        ctx.restore();
+      }
+
+      if (book) {
+        const bubbleX = plotW + openOrdersReserve / 2;
+        const topAsks = [...book.asks].sort((a, b) => b.size - a.size).slice(0, 4);
+        const topBids = [...book.bids].sort((a, b) => b.size - a.size).slice(0, 4);
+        const maxBookSize = Math.max(
+          0.0001,
+          ...topAsks.map((x) => x.size),
+          ...topBids.map((x) => x.size)
+        );
+
+        const drawOpenBubble = (price: number, sz: number, isBid: boolean) => {
+          const cy = priceToY(price);
+          if (cy < 14 || cy > mainH - 14) return;
+          const r = Math.min(18, Math.max(10, 9 + (sz / maxBookSize) * 9));
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(bubbleX, cy, r, 0, Math.PI * 2);
+          ctx.fillStyle = isBid
+            ? 'rgba(16, 185, 129, 0.24)'
+            : 'rgba(245, 158, 11, 0.24)';
+          ctx.fill();
+          ctx.lineWidth = 1.4;
+          ctx.strokeStyle = isBid ? '#10b981' : '#f59e0b';
+          ctx.stroke();
+
+          ctx.fillStyle = isBid ? '#a7f3d0' : '#fde68a';
+          ctx.font = 'bold 9px JetBrains Mono, monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(formatCompact(sz, instrument.volDecimals), bubbleX, cy);
+          ctx.restore();
+        };
+
+        topAsks.forEach((a) => drawOpenBubble(a.price, a.size, false));
+        topBids.forEach((b) => drawOpenBubble(b.price, b.size, true));
+      }
+    }
+
+    // 8. Docked Volume Profile
+    if (showVolumeProfile && vp.levels.length > 0 && vp.maxVol > 0) {
+      const vpX = plotW + openOrdersReserve + 4;
+      const maxBarW = vpWidth - 10;
+      const vpBarH = Math.max(2, stepPx - 1);
+
+      for (const lvl of vp.levels) {
+        const y = priceToY(lvl.price) - vpBarH / 2;
+        if (y + vpBarH < 0 || y > mainH) continue;
+
+        const totalW = (lvl.totalVol / vp.maxVol) * maxBarW;
+        const bidW = (lvl.bidVol / Math.max(0.0001, lvl.totalVol)) * totalW;
+        const askW = totalW - bidW;
+        const rightEdge = vpX + maxBarW;
+
+        ctx.fillStyle = lvl.isPoc
+          ? 'rgba(245, 158, 11, 0.85)'
+          : lvl.inValueArea
+          ? 'rgba(56, 189, 248, 0.45)'
+          : 'rgba(100, 116, 139, 0.35)';
+        ctx.fillRect(rightEdge - totalW, y, bidW, vpBarH);
+
+        ctx.fillStyle = lvl.isPoc
+          ? 'rgba(251, 191, 36, 0.95)'
+          : lvl.inValueArea
+          ? 'rgba(16, 185, 129, 0.45)'
+          : 'rgba(100, 116, 139, 0.25)';
+        ctx.fillRect(rightEdge - askW, y, askW, vpBarH);
+      }
+    }
+
+    // 9. Docked GEX Profile Bars
+    if (showGex && gex && gex.strikes.length > 0) {
+      const gexX = plotW + openOrdersReserve + vpWidth + 4;
+      const maxGex = Math.max(1, ...gex.strikes.map((s) => Math.abs(s.netGex)));
+      const barH = Math.max(4, Math.min(14, mainH / gex.strikes.length - 2));
+      const midGexX = gexX + gexWidth / 2;
+
+      for (const s of gex.strikes) {
+        const y = priceToY(s.strike) - barH / 2;
+        if (y + barH < 0 || y > mainH) continue;
+        const w = (Math.abs(s.netGex) / maxGex) * (gexWidth / 2 - 4);
+        ctx.fillStyle = s.netGex >= 0 ? 'rgba(34, 197, 94, 0.7)' : 'rgba(244, 63, 94, 0.7)';
+        if (s.netGex >= 0) ctx.fillRect(midGexX, y, w, barH);
+        else ctx.fillRect(midGexX - w, y, w, barH);
+      }
+    }
+
+    // 10. Delta & CVD sub-pane
+    if (showCvd && cvdPaneH > 0) {
+      const paneTop = mainH;
+      ctx.fillStyle = '#0c1018';
+      ctx.fillRect(0, paneTop, W - priceAxisW, cvdPaneH);
+      ctx.strokeStyle = '#1e293b';
+      ctx.beginPath();
+      ctx.moveTo(0, paneTop + 0.5);
+      ctx.lineTo(W, paneTop + 0.5);
+      ctx.stroke();
+
+      let maxAbsDelta = 1;
+      let minCvd = Infinity;
+      let maxCvd = -Infinity;
+      for (const b of visibleBars) {
+        if (Math.abs(b.delta) > maxAbsDelta) maxAbsDelta = Math.abs(b.delta);
+        if (b.cumDelta < minCvd) minCvd = b.cumDelta;
+        if (b.cumDelta > maxCvd) maxCvd = b.cumDelta;
+      }
+
+      const midY = paneTop + cvdPaneH / 2;
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.15)';
+      ctx.beginPath();
+      ctx.moveTo(0, midY);
+      ctx.lineTo(W - priceAxisW, midY);
+      ctx.stroke();
+
+      visibleBars.forEach((b, i) => {
+        const x = i * barWidth + 4;
+        const w = Math.max(4, barWidth - 8);
+        const h = (Math.abs(b.delta) / maxAbsDelta) * (cvdPaneH * 0.42);
+        ctx.fillStyle = b.delta >= 0 ? 'rgba(16, 185, 129, 0.5)' : 'rgba(239, 68, 68, 0.5)';
+        if (b.delta >= 0) ctx.fillRect(x, midY - h, w, h);
+        else ctx.fillRect(x, midY, w, h);
+      });
+
+      const cvdSpan = Math.max(1, maxCvd - minCvd);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      visibleBars.forEach((b, i) => {
+        const x = i * barWidth + barWidth / 2;
+        const y = paneTop + cvdPaneH - 12 - ((b.cumDelta - minCvd) / cvdSpan) * (cvdPaneH - 24);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '10px JetBrains Mono, monospace';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      const lastBar = visibleBars[visibleBars.length - 1];
+      ctx.fillText(
+        `DELTA: ${lastBar.delta >= 0 ? '+' : ''}${formatCompact(lastBar.delta, instrument.volDecimals)}  |  CVD: ${formatCompact(lastBar.cumDelta, instrument.volDecimals)}`,
+        8,
+        paneTop + 5
+      );
+    }
+
+    // Current Price Tag
+    const lastBar = bars[bars.length - 1];
+    if (lastBar) {
+      const yLast = priceToY(lastBar.close);
+      if (yLast >= 0 && yLast <= mainH) {
+        const isUp = lastBar.close >= lastBar.open;
+        ctx.strokeStyle = isUp ? 'rgba(16, 185, 129, 0.5)' : 'rgba(239, 68, 68, 0.5)';
+        ctx.setLineDash([2, 3]);
+        ctx.beginPath();
+        ctx.moveTo(0, yLast);
+        ctx.lineTo(W - priceAxisW, yLast);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+      // Current session price line across chart
+      ctx.save();
+      ctx.setLineDash([2, 4]);
+      ctx.strokeStyle = isUp ? 'rgba(38, 166, 154, 0.4)' : 'rgba(239, 83, 80, 0.4)';
+      ctx.beginPath();
+      ctx.moveTo(0, yLast);
+      ctx.lineTo(W - priceAxisW, yLast);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.fillStyle = isUp ? '#26a69a' : '#ef5350';
+      ctx.fillRect(W - priceAxisW + 1, yLast - 8, priceAxisW - 2, 16);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 10px JetBrains Mono, monospace';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(lastBar.close.toFixed(instrument.priceDecimals), W - priceAxisW + 6, yLast);
+      }
+    }
+
+    // Axes Borders
+    ctx.strokeStyle = '#1e293b';
+    ctx.beginPath();
+    ctx.moveTo(W - priceAxisW + 0.5, 0);
+    ctx.lineTo(W - priceAxisW + 0.5, H - timeAxisH);
+    ctx.moveTo(0, H - timeAxisH + 0.5);
+    ctx.lineTo(W, H - timeAxisH + 0.5);
+    ctx.stroke();
+
+    // Crosshair
+    if (mousePos && mousePos.x < W - priceAxisW && mousePos.y < H - timeAxisH) {
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(mousePos.x, 0);
+      ctx.lineTo(mousePos.x, H - timeAxisH);
+      ctx.moveTo(0, mousePos.y);
+      ctx.lineTo(W - priceAxisW, mousePos.y);
+      ctx.stroke();
+      ctx.restore();
+
+      if (mousePos.y < mainH) {
+        const hoverPrice = yToPrice(mousePos.y);
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(W - priceAxisW + 2, mousePos.y - 9, priceAxisW - 4, 18);
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = '11px JetBrains Mono, monospace';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(hoverPrice.toFixed(instrument.priceDecimals), W - priceAxisW + 7, mousePos.y);
+      }
+    }
+  }, [
+    bars,
+    book,
+    heatmapMap,
+    bubbles,
+    vp,
+    amt,
+    gex,
+    layout,
+    size,
+    barWidth,
+    scrollOffset,
+    priceScaleZoom,
+    priceOffset,
+    mousePos,
+    instrument,
+    priceStep,
+    mode,
+    showClusters,
+    showVolumeProfile,
+    showImbalances,
+    showCvd,
+    showHeatmap,
+    showBubbles,
+    showAmt,
+    showGex,
+  ]);
+
+  const computeHoverHud = (x: number, y: number) => {
+    if (bars.length === 0) {
+      setHoverInfo(null);
+      return;
+    }
+    const { mainH, plotW } = layout;
+    const visibleCount = Math.max(3, Math.floor(plotW / barWidth));
+    const maxOffset = Math.max(0, bars.length - visibleCount);
+    const clampedOffset = Math.min(maxOffset, Math.max(0, scrollOffset));
+    const endIdx = bars.length - clampedOffset;
+    const startIdx = Math.max(0, endIdx - visibleCount);
+    const visibleBars = bars.slice(startIdx, endIdx);
+
+    const barIdx = Math.min(visibleBars.length - 1, Math.max(0, Math.floor(x / barWidth)));
+    const bar = visibleBars[barIdx];
+    if (!bar) return;
+
+    const { minP, priceRange } = computePriceBounds(visibleBars);
+    const price = minP + ((mainH - y) / mainH) * priceRange;
+    const qp = quantizePrice(price, priceStep);
+    const col = heatmapMap.map.get(bar.time);
+    const restingLiq = col?.get(qp) ?? null;
+    setHoverInfo({ bar, price, restingLiq });
+  };
+
+  const handleWheel = (e: React.WheelEvent) => {
+    e.preventDefault();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const onPriceAxis = x >= layout.W - layout.priceAxisW;
+
+    if (e.shiftKey || onPriceAxis) {
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      setPriceScaleZoom((z) => Math.min(4.0, Math.max(0.25, z * factor)));
+    } else if (Math.abs(e.deltaY) >= Math.abs(e.deltaX)) {
+      const delta = e.deltaY < 0 ? 8 : -8;
+      setBarWidth((w) => Math.min(160, Math.max(16, w + delta)));
+    } else {
+      setScrollOffset((off) => Math.max(0, off + (e.deltaX > 0 ? -1 : 1)));
+    }
+  };
+
+  const resetView = () => {
+    setPriceScaleZoom(1.0);
+    setPriceOffset(0);
+    setScrollOffset(0);
+  };
+
+  const isCustomView = scrollOffset !== 0 || priceScaleZoom !== 1.0 || priceOffset !== 0;
+
+  return (
+    <div
+      ref={containerRef}
+      className="chart-canvas-wrap"
+      style={{ cursor: cursorStyle }}
+      onWheel={handleWheel}
+      onDoubleClick={(e) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        if (e.clientX - rect.left >= layout.W - layout.priceAxisW) {
+          resetView();
+        }
+      }}
+      onMouseDown={(e) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
+
+        const visibleCount = Math.max(3, Math.floor(layout.plotW / barWidth));
+        const maxOffset = Math.max(0, bars.length - visibleCount);
+        const clampedOffset = Math.min(maxOffset, Math.max(0, scrollOffset));
+        const endIdx = bars.length - clampedOffset;
+        const startIdx = Math.max(0, endIdx - visibleCount);
+        const visibleBars = bars.slice(startIdx, endIdx);
+        const { priceRange } = computePriceBounds(visibleBars);
+
+        if (x >= layout.W - layout.priceAxisW && y < layout.mainH) {
+          dragRef.current = {
+            mode: 'priceZoom',
+            startX: e.clientX,
+            startY: e.clientY,
+            startOffset: scrollOffset,
+            startPriceOffset: priceOffset,
+            startPriceZoom: priceScaleZoom,
+            startBarWidth: barWidth,
+            priceRangeAtStart: priceRange,
+          };
+          setCursorStyle('ns-resize');
+        } else if (y >= layout.H - layout.timeAxisH) {
+          dragRef.current = {
+            mode: 'timeZoom',
+            startX: e.clientX,
+            startY: e.clientY,
+            startOffset: scrollOffset,
+            startPriceOffset: priceOffset,
+            startPriceZoom: priceScaleZoom,
+            startBarWidth: barWidth,
+            priceRangeAtStart: priceRange,
+          };
+          setCursorStyle('ew-resize');
+        } else {
+          dragRef.current = {
+            mode: 'pan',
+            startX: e.clientX,
+            startY: e.clientY,
+            startOffset: scrollOffset,
+            startPriceOffset: priceOffset,
+            startPriceZoom: priceScaleZoom,
+            startBarWidth: barWidth,
+            priceRangeAtStart: priceRange,
+          };
+          setCursorStyle('grabbing');
+        }
+      }}
+      onMouseMove={(e) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
+        setMousePos({ x, y });
+        computeHoverHud(x, y);
+
+        const d = dragRef.current;
+        if (d.mode === 'none') {
+          if (x >= layout.W - layout.priceAxisW && y < layout.mainH) {
+            setCursorStyle('ns-resize');
+          } else if (y >= layout.H - layout.timeAxisH) {
+            setCursorStyle('ew-resize');
+          } else {
+            setCursorStyle('crosshair');
+          }
+          return;
+        }
+
+        if (d.mode === 'pan') {
+          const dx = e.clientX - d.startX;
+          const dy = e.clientY - d.startY;
+          const barDelta = Math.round(dx / Math.max(10, barWidth));
+          setScrollOffset(Math.max(0, d.startOffset + barDelta));
+          const pricePerPx = d.priceRangeAtStart / Math.max(100, layout.mainH);
+          setPriceOffset(d.startPriceOffset + dy * pricePerPx);
+        } else if (d.mode === 'priceZoom') {
+          const dy = e.clientY - d.startY;
+          const zoomFactor = Math.exp(-dy * 0.008);
+          setPriceScaleZoom(Math.min(4.0, Math.max(0.25, d.startPriceZoom * zoomFactor)));
+        } else if (d.mode === 'timeZoom') {
+          const dx = e.clientX - d.startX;
+          setBarWidth(Math.min(160, Math.max(16, d.startBarWidth + Math.round(dx * 0.25))));
+        }
+      }}
+      onMouseUp={() => {
+        dragRef.current.mode = 'none';
+        setCursorStyle('crosshair');
+      }}
+      onMouseLeave={() => {
+        dragRef.current.mode = 'none';
+        setCursorStyle('crosshair');
+        setMousePos(null);
+        setHoverInfo(null);
+      }}
+    >
+      <canvas ref={canvasRef} style={{ display: 'block', width: '100%', height: '100%' }} />
+
+      {/* Top-left Legends & Hover OHLCV/Liquidity HUD */}
+      <div className="vp-legend">
+        {vp.pocPrice > 0 && showVolumeProfile && (
+          <>
+            <span className="tag-poc">POC {vp.pocPrice.toFixed(instrument.priceDecimals)}</span>
+            <span className="tag-va">VAH {vp.vah.toFixed(instrument.priceDecimals)}</span>
+            <span className="tag-va">VAL {vp.val.toFixed(instrument.priceDecimals)}</span>
+          </>
+        )}
+        {showAmt && amt.currentVwap > 0 && (
+          <span className="tag-vwap">VWAP {amt.currentVwap.toFixed(instrument.priceDecimals)}</span>
+        )}
+        {showGex && gex && (
+          <span className={gex.regime === 'POSITIVE_GAMMA' ? 'tag-gex-pos' : 'tag-gex-neg'}>
+            {gex.regime === 'POSITIVE_GAMMA' ? '+GEX' : '-GEX'}
+          </span>
+        )}
+        {hoverInfo && (
+          <span className="tag-hud">
+            C {hoverInfo.bar.close.toFixed(instrument.priceDecimals)} | Δ{' '}
+            {hoverInfo.bar.delta >= 0 ? '+' : ''}
+            {formatCompact(hoverInfo.bar.delta, instrument.volDecimals)}
+            {hoverInfo.restingLiq !== null &&
+              ` | Rest @ ${quantizePrice(hoverInfo.price, priceStep).toFixed(
+                instrument.priceDecimals
+              )}: ${formatCompact(hoverInfo.restingLiq, instrument.volDecimals)}`}
+          </span>
+        )}
+      </div>
+
+      {/* Bottom-right Interactive Zoom & Auto-Fit Controls */}
+      <div className="chart-zoom-controls">
+        <button
+          type="button"
+          className="zoom-btn"
+          onClick={() => setBarWidth((w) => Math.min(160, w + 12))}
+          title="Розширити бари (Horizontal Zoom In)"
+        >
+          ↔+
+        </button>
+        <button
+          type="button"
+          className="zoom-btn"
+          onClick={() => setBarWidth((w) => Math.max(16, w - 12))}
+          title="Звузити бари (Horizontal Zoom Out)"
+        >
+          ↔−
+        </button>
+        <button
+          type="button"
+          className="zoom-btn"
+          onClick={() => setPriceScaleZoom((z) => Math.min(4.0, z * 1.2))}
+          title="Збільшити шкалу цін (Vertical Zoom In)"
+        >
+          ↕+
+        </button>
+        <button
+          type="button"
+          className="zoom-btn"
+          onClick={() => setPriceScaleZoom((z) => Math.max(0.25, z * 0.82))}
+          title="Стиснути шкалу цін (побачити ордери вище/нижче)"
+        >
+          ↕−
+        </button>
+        {isCustomView && (
+          <button
+            type="button"
+            className="zoom-btn latest"
+            onClick={resetView}
+            title="Auto-Fit & Latest"
+          >
+            Auto ↺
+          </button>
+        )}
+      </div>
+    </div>
+  );
+};
