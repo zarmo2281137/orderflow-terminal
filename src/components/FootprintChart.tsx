@@ -416,28 +416,69 @@ export const FootprintChart: React.FC<FootprintChartProps> = ({
       }
     }
 
-    // 5. GEX Levels
+    // 5. GEX Levels (Call Wall, Put Wall, Zero Gamma Flip)
     if (showGex && gex) {
-      const drawGexLine = (price: number, color: string, label: string) => {
+      const drawGexLine = (price: number, color: string, label: string, axisTag: string) => {
         const y = priceToY(price);
-        if (y < 6 || y > mainH - 6) return;
+        if (y < 6 || y > mainH - 6) {
+          // Off-screen indicator arrows
+          if (y <= 6) {
+            ctx.save();
+            ctx.fillStyle = color;
+            ctx.font = 'bold 9px JetBrains Mono, monospace';
+            ctx.textAlign = 'left';
+            ctx.fillText(`▲ ${label} ${price.toFixed(instrument.priceDecimals)}`, 10, 16);
+            ctx.restore();
+          } else if (y >= mainH - 6) {
+            ctx.save();
+            ctx.fillStyle = color;
+            ctx.font = 'bold 9px JetBrains Mono, monospace';
+            ctx.textAlign = 'left';
+            ctx.fillText(`▼ ${label} ${price.toFixed(instrument.priceDecimals)}`, 10, mainH - 8);
+            ctx.restore();
+          }
+          return;
+        }
+
         ctx.save();
-        ctx.setLineDash([5, 3]);
+        ctx.setLineDash([6, 3]);
         ctx.strokeStyle = color;
-        ctx.lineWidth = 1.4;
+        ctx.lineWidth = 1.6;
         ctx.beginPath();
         ctx.moveTo(0, y);
         ctx.lineTo(W - priceAxisW, y);
         ctx.stroke();
-        ctx.fillStyle = color;
+
+        // Left-side framed pill over chart
+        const text = `${label}: ${price.toFixed(instrument.priceDecimals)}`;
         ctx.font = 'bold 10px JetBrains Mono, monospace';
-        ctx.textAlign = 'right';
-        ctx.fillText(`${label} ${price.toFixed(instrument.priceDecimals)}`, plotW - 6, y - 4);
+        const txtWidth = ctx.measureText(text).width;
+        ctx.fillStyle = 'rgba(10, 15, 26, 0.9)';
+        ctx.fillRect(8, y - 10, txtWidth + 12, 16);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([]);
+        ctx.strokeRect(8, y - 10, txtWidth + 12, 16);
+
+        ctx.fillStyle = color;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, 14, y - 2);
+
+        // Price Axis Tag on right scale
+        ctx.fillStyle = color;
+        ctx.fillRect(W - priceAxisW + 1, y - 7, priceAxisW - 2, 14);
+        ctx.fillStyle = '#0a0f1a';
+        ctx.font = 'bold 9px JetBrains Mono, monospace';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`${axisTag} ${price.toFixed(instrument.priceDecimals)}`, W - priceAxisW + 3, y);
         ctx.restore();
       };
-      drawGexLine(gex.callWall, '#22c55e', 'GEX CW');
-      drawGexLine(gex.putWall, '#f43f5e', 'GEX PW');
-      drawGexLine(gex.zeroGamma, '#e879f9', 'ZERO γ');
+
+      drawGexLine(gex.callWall, '#10b981', 'GEX CALL WALL', 'CW');
+      drawGexLine(gex.putWall, '#ef4444', 'GEX PUT WALL', 'PW');
+      drawGexLine(gex.zeroGamma, '#c084fc', 'ZERO GAMMA FLIP', '0γ');
     }
 
     // 6. Candlesticks + Footprint Clusters
@@ -686,20 +727,47 @@ export const FootprintChart: React.FC<FootprintChartProps> = ({
     }
 
     // 9. Docked GEX Profile Bars
-    if (showGex && gex && gex.strikes.length > 0) {
+    if (showGex && gex && gex.strikes.length > 0 && gexWidth > 0) {
       const gexX = plotW + openOrdersReserve + vpWidth + 4;
       const maxGex = Math.max(1, ...gex.strikes.map((s) => Math.abs(s.netGex)));
       const barH = Math.max(4, Math.min(14, mainH / gex.strikes.length - 2));
       const midGexX = gexX + gexWidth / 2;
 
+      ctx.save();
+      // Background strip and vertical borders
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.45)';
+      ctx.fillRect(gexX, 0, gexWidth - 4, mainH);
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(gexX, 0);
+      ctx.lineTo(gexX, mainH);
+      ctx.stroke();
+
+      // Zero axis line
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+      ctx.setLineDash([2, 3]);
+      ctx.beginPath();
+      ctx.moveTo(midGexX, 16);
+      ctx.lineTo(midGexX, mainH);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Column header
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = 'bold 8px JetBrains Mono, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('GEX Δγ', midGexX, 11);
+
       for (const s of gex.strikes) {
         const y = priceToY(s.strike) - barH / 2;
         if (y + barH < 0 || y > mainH) continue;
         const w = (Math.abs(s.netGex) / maxGex) * (gexWidth / 2 - 4);
-        ctx.fillStyle = s.netGex >= 0 ? 'rgba(34, 197, 94, 0.7)' : 'rgba(244, 63, 94, 0.7)';
+        ctx.fillStyle = s.netGex >= 0 ? 'rgba(16, 185, 129, 0.8)' : 'rgba(239, 68, 68, 0.8)';
         if (s.netGex >= 0) ctx.fillRect(midGexX, y, w, barH);
         else ctx.fillRect(midGexX - w, y, w, barH);
       }
+      ctx.restore();
     }
 
     // 10. Delta & CVD sub-pane
@@ -1032,8 +1100,11 @@ export const FootprintChart: React.FC<FootprintChartProps> = ({
           <span className="tag-vwap">VWAP {amt.currentVwap.toFixed(instrument.priceDecimals)}</span>
         )}
         {showGex && gex && (
-          <span className={gex.regime === 'POSITIVE_GAMMA' ? 'tag-gex-pos' : 'tag-gex-neg'}>
-            {gex.regime === 'POSITIVE_GAMMA' ? '+GEX' : '-GEX'}
+          <span
+            className={gex.regime === 'POSITIVE_GAMMA' ? 'tag-gex-pos' : 'tag-gex-neg'}
+            title={`GEX Regime: ${gex.regime} (${gex.totalNetGex >= 0 ? 'Нижча' : 'Вища'} волатильність)\nCall Wall: ${gex.callWall}\nPut Wall: ${gex.putWall}\nZero Gamma Flip: ${gex.zeroGamma}`}
+          >
+            {gex.regime === 'POSITIVE_GAMMA' ? '+GEX' : '-GEX'} | CW: {gex.callWall.toFixed(instrument.priceDecimals)} | PW: {gex.putWall.toFixed(instrument.priceDecimals)}
           </span>
         )}
         {hoverInfo && (

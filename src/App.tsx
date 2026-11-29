@@ -56,7 +56,7 @@ export const App: React.FC = () => {
   const [showHeatmap, setShowHeatmap] = useState<boolean>(false);
   const [showBubbles, setShowBubbles] = useState<boolean>(false);
   const [showAmt, setShowAmt] = useState<boolean>(false);
-  const [showGex, setShowGex] = useState<boolean>(false);
+  const [showGex, setShowGex] = useState<boolean>(true);
 
   const [bars, setBars] = useState<FootprintBar[]>([]);
   const [book, setBook] = useState<OrderBookState | null>(null);
@@ -78,7 +78,6 @@ export const App: React.FC = () => {
       setShowHeatmap(false);
       setShowBubbles(false);
       setShowAmt(false);
-      setShowGex(false);
     } else if (p === 'heatmap') {
       setShowClusters(false);
       setShowVP(true);
@@ -87,7 +86,6 @@ export const App: React.FC = () => {
       setShowHeatmap(true);
       setShowBubbles(true);
       setShowAmt(false);
-      setShowGex(false);
     } else if (p === 'amtGex') {
       setShowClusters(false);
       setShowVP(true);
@@ -357,6 +355,20 @@ export const App: React.FC = () => {
               </button>
             ))}
           </div>
+
+          {/* Direct GEX Toggle */}
+          <button
+            type="button"
+            className={`tb-btn btn-bordered ${showGex ? 'active' : ''}`}
+            onClick={() => {
+              setPreset('custom');
+              setShowGex((v) => !v);
+            }}
+            title="Перемикач рівнів гамми опціонів (GEX Call Wall, Put Wall, Zero Gamma Flip, GEX Profile)"
+          >
+            <Activity size={12} className={showGex ? 'text-emerald-400' : ''} />
+            <span style={{ fontWeight: 600 }}>GEX</span>
+          </button>
 
           {/* Layers Popover */}
           <div className="layers-popover-wrap">
