@@ -37,7 +37,10 @@ export const ScalpAdvisorPanel: React.FC<ScalpAdvisorPanelProps> = ({
       <div className="scalp-header">
         <div className="scalp-title-wrap" onClick={() => setCollapsed((v) => !v)} style={{ cursor: 'pointer' }}>
           <Zap size={14} className="scalp-icon" />
-          <span className="scalp-title">КАРТА СЦЕНАРІЇВ РЕАКЦІЇ (PENDING SETUPS — СТРУКТУРНІ РІВНІ)</span>
+          <span className="scalp-title">
+            <span className="title-desktop">КАРТА СЦЕНАРІЇВ РЕАКЦІЇ (PENDING SETUPS — СТРУКТУРНІ РІВНІ)</span>
+            <span className="title-mobile">КАРТА СЦЕНАРІЇВ РЕАКЦІЇ</span>
+          </span>
           <button
             type="button"
             className="collapse-toggle-btn"
@@ -55,21 +58,21 @@ export const ScalpAdvisorPanel: React.FC<ScalpAdvisorPanelProps> = ({
               className={`filter-tab ${filter === 'ALL' ? 'active' : ''}`}
               onClick={() => setFilter('ALL')}
             >
-              Всі якісні ({board.activeSetups.length})
+              Всі ({board.activeSetups.length})
             </button>
             <button
               type="button"
               className={`filter-tab ${filter === 'REVERSAL' ? 'active' : ''}`}
               onClick={() => setFilter('REVERSAL')}
             >
-              Відбій (Reversal)
+              Відбій
             </button>
             <button
               type="button"
               className={`filter-tab ${filter === 'BREAKOUT' ? 'active' : ''}`}
               onClick={() => setFilter('BREAKOUT')}
             >
-              Пробій (Breakout)
+              Пробій
             </button>
           </div>
         )}

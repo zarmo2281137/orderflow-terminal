@@ -234,7 +234,7 @@ export const App: React.FC = () => {
               <optgroup key={cat} label={cat}>
                 {INSTRUMENTS.filter((i) => i.category === cat).map((inst) => (
                   <option key={inst.symbol} value={inst.symbol}>
-                    {inst.symbol} — {inst.name}
+                    {inst.symbol} ({inst.name.split(' ')[0]})
                   </option>
                 ))}
               </optgroup>
@@ -255,7 +255,7 @@ export const App: React.FC = () => {
                 {sessionChangePct.toFixed(2)}%
               </span>
             </div>
-            <div className="kpi">
+            <div className="kpi kpi-desktop-only">
               <span className="kpi-label">VOL</span>
               <span className="kpi-val">
                 {sessionVol >= 1_000_000
@@ -265,7 +265,7 @@ export const App: React.FC = () => {
                   : sessionVol.toFixed(1)}
               </span>
             </div>
-            <div className="kpi">
+            <div className="kpi kpi-desktop-only">
               <span className="kpi-label">CVD</span>
               <span
                 className={`kpi-val ${
@@ -467,7 +467,7 @@ export const App: React.FC = () => {
       {/* Actionable Executive Trade Bias Banner */}
       <div className="trade-bias-strip">
         <div className="bias-badge-group">
-          <span className="bias-label">MARKET BIAS:</span>
+          <span className="bias-label">BIAS:</span>
           <span
             className={`bias-tag ${
               amt.marketState === 'IMBALANCED_UP'
@@ -477,68 +477,33 @@ export const App: React.FC = () => {
                 : 'neutral'
             }`}
           >
-            {amt.marketState === 'IMBALANCED_UP'
-              ? '▲ BULLISH INITIATIVE (LOOK FOR PULLBACK LONGS)'
-              : amt.marketState === 'IMBALANCED_DOWN'
-              ? '▼ BEARISH INITIATIVE (LOOK FOR RALLY SHORTS)'
-              : '◆ RANGE / ROTATION (FADE VALUE EDGES: VAH ↔ VAL)'}
+            <span className="bias-txt-desktop">
+              {amt.marketState === 'IMBALANCED_UP'
+                ? '▲ BULLISH INITIATIVE (LOOK FOR PULLBACK LONGS)'
+                : amt.marketState === 'IMBALANCED_DOWN'
+                ? '▼ BEARISH INITIATIVE (LOOK FOR RALLY SHORTS)'
+                : '◆ RANGE / ROTATION (FADE VALUE EDGES: VAH ↔ VAL)'}
+            </span>
+            <span className="bias-txt-mobile">
+              {amt.marketState === 'IMBALANCED_UP'
+                ? '▲ BULLISH'
+                : amt.marketState === 'IMBALANCED_DOWN'
+                ? '▼ BEARISH'
+                : '◆ RANGE'}
+            </span>
           </span>
         </div>
         <div className="bias-context">
           <span className="context-item">
-            TARGET MAGNET: <b>POC {vp.pocPrice > 0 ? vp.pocPrice.toFixed(instrument.priceDecimals) : '—'}</b>
+            POC: <b>{vp.pocPrice > 0 ? vp.pocPrice.toFixed(instrument.priceDecimals) : '—'}</b>
           </span>
           <span className="context-item">
             VWAP: <b>{amt.currentVwap > 0 ? amt.currentVwap.toFixed(instrument.priceDecimals) : '—'}</b>
           </span>
-          <span className="context-item">
-            REGIME: <b>{gex ? (gex.regime === 'POSITIVE_GAMMA' ? '+GAMMA (Mean Revert)' : '-GAMMA (Trend/Break)') : '—'}</b>
+          <span className="context-item bias-regime-desktop">
+            REGIME: <b>{gex ? (gex.regime === 'POSITIVE_GAMMA' ? '+GAMMA' : '-GAMMA') : '—'}</b>
           </span>
         </div>
-      </div>
-
-      {/* Mobile Tab Switcher (Visible on mobile/tablets <= 960px) */}
-      <div className="mobile-tab-bar">
-        <button
-          type="button"
-          className={`mobile-tab-btn ${mobileTab === 'chart' ? 'active' : ''}`}
-          onClick={() => setMobileTab('chart')}
-        >
-          <TrendingUp size={13} />
-          <span>Графік</span>
-        </button>
-        <button
-          type="button"
-          className={`mobile-tab-btn ${mobileTab === 'setups' ? 'active' : ''}`}
-          onClick={() => setMobileTab('setups')}
-        >
-          <Zap size={13} />
-          <span>Сценарії</span>
-        </button>
-        <button
-          type="button"
-          className={`mobile-tab-btn ${mobileTab === 'dom' ? 'active' : ''}`}
-          onClick={() => setMobileTab('dom')}
-        >
-          <Layers size={13} />
-          <span>Стакан (DOM)</span>
-        </button>
-        <button
-          type="button"
-          className={`mobile-tab-btn ${mobileTab === 'tape' ? 'active' : ''}`}
-          onClick={() => setMobileTab('tape')}
-        >
-          <Radio size={13} />
-          <span>Стрічка</span>
-        </button>
-        <button
-          type="button"
-          className={`mobile-tab-btn ${mobileTab === 'amtGex' ? 'active' : ''}`}
-          onClick={() => setMobileTab('amtGex')}
-        >
-          <Activity size={13} />
-          <span>GEX / AMT</span>
-        </button>
       </div>
 
       {/* Live Scalper Execution Table */}
@@ -546,7 +511,7 @@ export const App: React.FC = () => {
         <ScalpAdvisorPanel board={scalpBoard} instrument={instrument} />
       </div>
 
-      <main className="terminal-grid-pro">
+      <main className={`terminal-grid-pro ${mobileTab === 'setups' ? 'mobile-hidden' : ''}`}>
         <section className={`chart-area panel ${mobileTab === 'chart' ? 'mobile-active' : 'mobile-hidden'}`}>
           <FootprintChart
             bars={bars}
@@ -587,6 +552,50 @@ export const App: React.FC = () => {
           />
         </div>
       </main>
+
+      {/* Mobile Bottom Navigation Bar (Visible on mobile/tablets <= 960px) */}
+      <nav className="mobile-tab-bar" aria-label="Mobile Navigation">
+        <button
+          type="button"
+          className={`mobile-tab-btn ${mobileTab === 'chart' ? 'active' : ''}`}
+          onClick={() => setMobileTab('chart')}
+        >
+          <TrendingUp size={16} />
+          <span>Графік</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-tab-btn ${mobileTab === 'setups' ? 'active' : ''}`}
+          onClick={() => setMobileTab('setups')}
+        >
+          <Zap size={16} />
+          <span>Сетапи</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-tab-btn ${mobileTab === 'dom' ? 'active' : ''}`}
+          onClick={() => setMobileTab('dom')}
+        >
+          <Layers size={16} />
+          <span>Стакан</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-tab-btn ${mobileTab === 'tape' ? 'active' : ''}`}
+          onClick={() => setMobileTab('tape')}
+        >
+          <Radio size={16} />
+          <span>Стрічка</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-tab-btn ${mobileTab === 'amtGex' ? 'active' : ''}`}
+          onClick={() => setMobileTab('amtGex')}
+        >
+          <Activity size={16} />
+          <span>GEX</span>
+        </button>
+      </nav>
 
       {settingsOpen && (
         <FeedSettingsModal

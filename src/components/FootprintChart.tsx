@@ -1198,7 +1198,12 @@ export const FootprintChart: React.FC<FootprintChartProps> = ({
             className={gex.regime === 'POSITIVE_GAMMA' ? 'tag-gex-pos' : 'tag-gex-neg'}
             title={`GEX Regime: ${gex.regime} (${gex.totalNetGex >= 0 ? 'Нижча' : 'Вища'} волатильність)\nCall Wall: ${gex.callWall}\nPut Wall: ${gex.putWall}\nZero Gamma Flip: ${gex.zeroGamma}`}
           >
-            {gex.regime === 'POSITIVE_GAMMA' ? '+GEX' : '-GEX'} | CW: {gex.callWall.toFixed(instrument.priceDecimals)} | PW: {gex.putWall.toFixed(instrument.priceDecimals)}
+            <span className="gex-tag-desktop">
+              {gex.regime === 'POSITIVE_GAMMA' ? '+GEX' : '-GEX'} | CW: {gex.callWall.toFixed(instrument.priceDecimals)} | PW: {gex.putWall.toFixed(instrument.priceDecimals)}
+            </span>
+            <span className="gex-tag-mobile">
+              {gex.regime === 'POSITIVE_GAMMA' ? '+GEX' : '-GEX'}
+            </span>
           </span>
         )}
         {hoverInfo && (
