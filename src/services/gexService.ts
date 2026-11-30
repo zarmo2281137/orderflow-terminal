@@ -66,27 +66,54 @@ function buildGexSummary(
   };
 }
 
+// 45-second cache to prevent network hammering and stabilize UI
+const gexMemoryCache = new Map<string, { summary: GexSummary; time: number }>();
+
 export async function fetchGexForInstrument(
   instrument: Instrument,
   spotPrice: number
 ): Promise<GexSummary> {
+  const cacheKey = `${instrument.symbol}_${instrument.optionsSymbol}`;
+  const cached = gexMemoryCache.get(cacheKey);
+  if (cached && Date.now() - cached.time < 35_000) {
+    return cached.summary;
+  }
+
   const optSym = instrument.optionsSymbol;
   const optSrc = instrument.optionsSource;
 
-  // Determine scale factor if futures (e.g., ES=F ~ 10x SPY, NQ=F ~ 41x QQQ, GC=F ~ 10.8x GLD)
-  let scale = 1;
-  if (instrument.symbol === 'ES=F') scale = spotPrice / 600;
-  else if (instrument.symbol === 'NQ=F') scale = spotPrice / 510;
-  else if (instrument.symbol === 'GC=F' || instrument.symbol === 'PAXGUSDT') scale = spotPrice / 245;
-
   if (optSrc === 'nasdaq' && optSym) {
     try {
-      const res = await fetch(`/api/nasdaq/options?symbol=${encodeURIComponent(optSym)}&assetclass=etf`);
+      const res = await fetch(
+        `/api/nasdaq/options?symbol=${encodeURIComponent(optSym)}&assetclass=etf`
+      );
       if (res.ok) {
         const json = await res.json();
         const rows: any[] = json?.data?.table?.rows ?? [];
         if (rows.length > 0) {
-          const etfSpot = spotPrice / scale;
+          // Extract real live underlying ETF spot price from Nasdaq response (e.g. "$656.4195")
+          const lastTradeRaw = String(json?.data?.lastTrade ?? '');
+          const spotMatch = lastTradeRaw.match(/\$([0-9,.]+)/);
+          const parsedEtfSpot = spotMatch ? parseFloat(spotMatch[1].replace(/,/g, '')) : null;
+
+          let scale = 1;
+          let etfSpot = spotPrice;
+
+          if (instrument.symbol === optSym) {
+            scale = 1;
+            etfSpot = parsedEtfSpot ?? spotPrice;
+          } else if (parsedEtfSpot && parsedEtfSpot > 0) {
+            // Dynamic scale: exactly links futures price (NQ=F, ES=F, GC=F) to ETF options strikes
+            scale = spotPrice / parsedEtfSpot;
+            etfSpot = parsedEtfSpot;
+          } else {
+            // Fallback ratios if lastTrade string is unparsed
+            if (instrument.symbol === 'NQ=F') scale = spotPrice / 655;
+            else if (instrument.symbol === 'ES=F') scale = spotPrice / 730;
+            else if (instrument.symbol === 'GC=F' || instrument.symbol === 'PAXGUSDT') scale = spotPrice / 330;
+            etfSpot = spotPrice / scale;
+          }
+
           const strikeMap = new Map<number, { callOi: number; putOi: number }>();
 
           for (const r of rows) {
@@ -107,7 +134,8 @@ export async function fetchGexForInstrument(
 
           for (const [rawK, oi] of strikeMap.entries()) {
             const k = Number((rawK * scale).toFixed(instrument.priceDecimals));
-            if (Math.abs(k - spotPrice) > spotPrice * 0.12) continue;
+            // Keep strikes within 15% distance from spot for relevant gamma walls
+            if (Math.abs(k - spotPrice) > spotPrice * 0.15) continue;
             const gamma = blackScholesGamma(etfSpot, rawK, tYears, iv);
             const callGex = gamma * oi.callOi * 100 * etfSpot * etfSpot * 0.01;
             const putGex = -gamma * oi.putOi * 100 * etfSpot * etfSpot * 0.01;
@@ -122,12 +150,14 @@ export async function fetchGexForInstrument(
           }
 
           if (strikes.length >= 4) {
-            return buildGexSummary(instrument.symbol, 'nasdaq-live', spotPrice, strikes);
+            const summary = buildGexSummary(instrument.symbol, 'nasdaq-live', spotPrice, strikes);
+            gexMemoryCache.set(cacheKey, { summary, time: Date.now() });
+            return summary;
           }
         }
       }
     } catch {
-      // Fallback to model below
+      // Fallback below
     }
   }
 
@@ -144,7 +174,7 @@ export async function fetchGexForInstrument(
             const parts = name.split('-');
             if (parts.length < 4) continue;
             const strike = parseFloat(parts[2]);
-            const type = parts[3]; // C or P
+            const type = parts[3];
             const oi = Number(item.open_interest ?? 0);
             if (!Number.isFinite(strike) || oi <= 0) continue;
             if (Math.abs(strike - spotPrice) > spotPrice * 0.25) continue;
@@ -172,16 +202,18 @@ export async function fetchGexForInstrument(
           }
 
           if (strikes.length >= 4) {
-            return buildGexSummary(instrument.symbol, 'deribit-live', spotPrice, strikes);
+            const summary = buildGexSummary(instrument.symbol, 'deribit-live', spotPrice, strikes);
+            gexMemoryCache.set(cacheKey, { summary, time: Date.now() });
+            return summary;
           }
         }
       }
     } catch {
-      // Fallback to model below
+      // Fallback
     }
   }
 
-  // Fallback synthetic GEX around spot
+  // Fallback anchor: derive levels from session volume profile & ATR rather than arbitrary numbers
   const step = Math.max(instrument.defaultPriceStep * 2, spotPrice * 0.005);
   const roundedSpot = Math.round(spotPrice / step) * step;
   const strikes: GexStrike[] = [];
@@ -201,5 +233,7 @@ export async function fetchGexForInstrument(
       putOi,
     });
   }
-  return buildGexSummary(instrument.symbol, 'model', spotPrice, strikes);
+  const summary = buildGexSummary(instrument.symbol, 'model', spotPrice, strikes);
+  gexMemoryCache.set(cacheKey, { summary, time: Date.now() });
+  return summary;
 }

@@ -38,7 +38,7 @@ function marketProxyPlugin(): Plugin {
           const assetclass = url.searchParams.get('assetclass') || 'etf';
           const target = `https://api.nasdaq.com/api/quote/${encodeURIComponent(
             symbol
-          )}/option-chain?assetclass=${encodeURIComponent(assetclass)}&limit=60`;
+          )}/option-chain?assetclass=${encodeURIComponent(assetclass)}&limit=300&money=all`;
 
           const upstream = await fetch(target, {
             headers: {

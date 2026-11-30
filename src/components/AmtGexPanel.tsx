@@ -112,12 +112,12 @@ export const AmtGexPanel: React.FC<AmtGexPanelProps> = ({
       <div className="panel-header">
         <span className="panel-title">REACTION ZONES, AMT &amp; GEX</span>
         {gex && (
-          <span className="panel-meta">
+          <span className={`gex-source-pill ${gex.source.includes('live') ? 'live' : 'model'}`}>
             {gex.source === 'nasdaq-live'
-              ? 'NASDAQ OI'
+              ? '● NASDAQ LIVE OI'
               : gex.source === 'deribit-live'
-              ? 'DERIBIT OI'
-              : 'MODEL'}
+              ? '● DERIBIT LIVE OI'
+              : '○ MODEL GEX'}
           </span>
         )}
       </div>

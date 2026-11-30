@@ -4,7 +4,7 @@ export default async function handler(req: any, res: any) {
     const assetclass = req.query.assetclass || 'etf';
     const target = `https://api.nasdaq.com/api/quote/${encodeURIComponent(
       String(symbol)
-    )}/option-chain?assetclass=${encodeURIComponent(String(assetclass))}&limit=60`;
+    )}/option-chain?assetclass=${encodeURIComponent(String(assetclass))}&limit=300&money=all`;
 
     const upstream = await fetch(target, {
       headers: {

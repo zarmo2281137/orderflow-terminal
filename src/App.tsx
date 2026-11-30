@@ -29,7 +29,7 @@ import { SmartTapePanel } from './components/SmartTapePanel';
 import { AmtGexPanel } from './components/AmtGexPanel';
 import { FeedSettingsModal } from './components/FeedSettingsModal';
 import { ScalpAdvisorPanel } from './components/ScalpAdvisorPanel';
-import { generatePendingSetups } from './services/scalpAdvisor';
+import { generatePendingSetups, type ScalpReactionBoard } from './services/scalpAdvisor';
 
 const TIMEFRAMES: Timeframe[] = ['1m', '5m', '15m', '1h'];
 const STEP_MULTIPLIERS = [0.5, 1, 2, 5];
@@ -182,21 +182,26 @@ export const App: React.FC = () => {
   const firstBar = bars[0];
   const lastPrice = lastBar?.close ?? book?.midPrice ?? instrument.basePrice;
 
-  const scalpBoard = useMemo(
-    () =>
-      generatePendingSetups(
-        lastPrice,
-        bars,
-        book,
-        trades,
-        heatmapCols,
-        vp,
-        amt,
-        gex,
-        instrument
-      ),
-    [lastPrice, bars, book, trades, heatmapCols, vp, amt, gex, instrument]
+  const [scalpBoard, setScalpBoard] = useState<ScalpReactionBoard>(() =>
+    generatePendingSetups(lastPrice, bars, null, [], [], vp, amt, gex, instrument)
   );
+
+  useEffect(() => {
+    // Immediate calculation on instrument switch or structure change
+    setScalpBoard(
+      generatePendingSetups(lastPrice, bars, null, [], [], vp, amt, gex, instrument)
+    );
+  }, [instrument.symbol, bars.length, vp.pocPrice, vp.vah, vp.val, gex?.callWall, gex?.putWall]);
+
+  useEffect(() => {
+    // Smooth, stable polling interval (every 4s) to update distances without micro-tick jitter
+    const timer = window.setInterval(() => {
+      setScalpBoard(
+        generatePendingSetups(lastPrice, bars, null, [], [], vp, amt, gex, instrument)
+      );
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [lastPrice, bars, vp, amt, gex, instrument]);
   const sessionChangePct =
     firstBar && lastBar && firstBar.open > 0
       ? ((lastBar.close - firstBar.open) / firstBar.open) * 100
