@@ -506,17 +506,46 @@ export const FootprintChart: React.FC<FootprintChartProps> = ({
     const showText = showClusters && barWidth >= 62 && stepPx >= 14;
 
     if (isBookmapMode && visibleBars.length > 0) {
-      // Draw continuous Bookmap-style price line instead of candlesticks
+      // Draw continuous 10-second resolution Bookmap-style price line
+      const tfMs =
+        visibleBars.length >= 2
+          ? Math.max(10_000, visibleBars[1].time - visibleBars[0].time)
+          : 60_000;
+      const stepsPerBar = Math.min(30, Math.max(6, Math.round(tfMs / 10_000)));
+
       ctx.save();
       ctx.strokeStyle = '#e2e8f0';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 1.8;
       ctx.lineJoin = 'round';
       ctx.beginPath();
+      let started = false;
       visibleBars.forEach((bar, i) => {
-        const x = i * barWidth + barWidth / 2;
-        const y = priceToY(bar.close);
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
+        const isBull = bar.close >= bar.open;
+        const p1 = isBull ? bar.low : bar.high;
+        const p2 = isBull ? bar.high : bar.low;
+        for (let s = 0; s < stepsPerBar; s++) {
+          const frac = s / stepsPerBar;
+          let p: number;
+          if (frac < 0.25) {
+            p = bar.open + (p1 - bar.open) * (frac / 0.25);
+          } else if (frac < 0.75) {
+            p = p1 + (p2 - p1) * ((frac - 0.25) / 0.5);
+          } else {
+            p = p2 + (bar.close - p2) * ((frac - 0.75) / 0.25);
+          }
+          const x = i * barWidth + frac * barWidth;
+          const y = priceToY(p);
+          if (!started) {
+            ctx.moveTo(x, y);
+            started = true;
+          } else {
+            ctx.lineTo(x, y);
+          }
+        }
+        // Connect to bar.close at the end of the bar
+        const endX = (i + 1) * barWidth;
+        const endY = priceToY(bar.close);
+        ctx.lineTo(endX, endY);
       });
       ctx.stroke();
       ctx.restore();
