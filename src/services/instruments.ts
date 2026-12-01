@@ -48,7 +48,7 @@ export const INSTRUMENTS: Instrument[] = [
   },
   {
     symbol: 'ES=F',
-    name: 'E-Mini S&P 500 Futures (Live Yahoo)',
+    name: 'E-Mini S&P 500 Futures (10m CME Delay)',
     category: 'Gold & Futures',
     source: 'yahoo',
     yahooSymbol: 'ES=F',
@@ -63,7 +63,7 @@ export const INSTRUMENTS: Instrument[] = [
   },
   {
     symbol: 'NQ=F',
-    name: 'E-Mini Nasdaq-100 Futures (Live Yahoo)',
+    name: 'E-Mini Nasdaq-100 Futures (10m CME Delay)',
     category: 'Gold & Futures',
     source: 'yahoo',
     yahooSymbol: 'NQ=F',
@@ -78,7 +78,7 @@ export const INSTRUMENTS: Instrument[] = [
   },
   {
     symbol: 'GC=F',
-    name: 'COMEX Gold Futures (Live Yahoo)',
+    name: 'COMEX Gold Futures (10m CME Delay)',
     category: 'Gold & Futures',
     source: 'yahoo',
     yahooSymbol: 'GC=F',
