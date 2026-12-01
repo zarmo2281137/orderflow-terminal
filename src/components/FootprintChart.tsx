@@ -729,7 +729,7 @@ export const FootprintChart: React.FC<FootprintChartProps> = ({
         ctx.restore();
       }
 
-      if (book) {
+      if (book && !isBookmapMode) {
         const bubbleX = plotW + openOrdersReserve / 2;
         const topAsks = [...book.asks].sort((a, b) => b.size - a.size).slice(0, 4);
         const topBids = [...book.bids].sort((a, b) => b.size - a.size).slice(0, 4);

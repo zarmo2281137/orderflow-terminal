@@ -149,14 +149,11 @@ export class MarketFeedManager {
       for (let s = 0; s < subCount; s++) {
         const subTime = bar.time + Math.floor((s / subCount) * tfMs);
         const frac = s / Math.max(1, subCount - 1);
-        const interpPrice =
-          bar.open +
-          (bar.close - bar.open) * frac +
-          (s % 2 === 0 ? 0.35 : -0.35) * (bar.high - bar.low) * 0.25;
+        const interpPrice = bar.open + (bar.close - bar.open) * frac;
         const cell = barCells[s % Math.max(1, barCells.length)];
         const netDiff = cell ? cell.askVol - cell.bidVol : bar.delta / subCount;
         const absDiff = Math.abs(netDiff);
-        if (absDiff > 0 && bubbles.length < 115) {
+        if (absDiff > 0) {
           bubbles.push({
             id: `seed-${subTime}-${s}`,
             time: subTime,
@@ -619,7 +616,7 @@ export class MarketFeedManager {
       this.bubbles[existingBubbleIdx] = updatedBubble;
       this.bubbles = [...this.bubbles];
     } else {
-      this.bubbles = [...this.bubbles.slice(-119), updatedBubble];
+      this.bubbles = [...this.bubbles.slice(-399), updatedBubble];
     }
     this.callbacks.onBubbles(this.bubbles);
 
