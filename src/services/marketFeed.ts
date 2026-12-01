@@ -227,18 +227,38 @@ export class MarketFeedManager {
     // Always fetch 5d so weekend/pre-market sessions still have the last real trading session bars
     const range = '5d';
 
-    const fetchChart = async (): Promise<{ bars: FootprintBar[]; marketState: string }> => {
+    const fetchChart = async (): Promise<{
+      bars: FootprintBar[];
+      marketState: string;
+      isOpen: boolean;
+      livePrice: number | null;
+    }> => {
       const res = await fetch(
         `/api/yahoo/chart?symbol=${encodeURIComponent(yahooSym)}&interval=${encodeURIComponent(
           this.timeframe
-        )}&range=${range}`
+        )}&range=${range}&_t=${Date.now()}`,
+        { cache: 'no-store' }
       );
       if (!res.ok) throw new Error('Yahoo proxy error');
       const json = await res.json();
       const result = json?.chart?.result?.[0];
       if (!result) throw new Error('Empty Yahoo result');
 
-      const marketState: string = result.meta?.marketState ?? 'CLOSED';
+      const meta = result.meta ?? {};
+      const regularMarketTime = Number(meta.regularMarketTime ?? 0);
+      const secondsSinceLastTrade = regularMarketTime > 0 ? Date.now() / 1000 - regularMarketTime : Infinity;
+      const rawMarketState: string = meta.marketState ?? '';
+      const isOpen =
+        rawMarketState === 'REGULAR' ||
+        rawMarketState === 'PRE' ||
+        rawMarketState === 'POST' ||
+        secondsSinceLastTrade < 20 * 60;
+      const marketState = rawMarketState || (isOpen ? 'REGULAR' : 'CLOSED');
+      const livePrice =
+        typeof meta.regularMarketPrice === 'number' && Number.isFinite(meta.regularMarketPrice)
+          ? meta.regularMarketPrice
+          : null;
+
       const timestamps: number[] = result.timestamp ?? [];
       const quote = result.indicators?.quote?.[0] ?? {};
       const opens: number[] = quote.open ?? [];
@@ -278,25 +298,28 @@ export class MarketFeedManager {
         cumDelta = bar.cumDelta;
         parsed.push(bar);
       }
-      return { bars: parsed.slice(-55), marketState };
+      if (livePrice !== null && parsed.length > 0) {
+        const last = parsed[parsed.length - 1];
+        last.close = livePrice;
+        if (livePrice > last.high) last.high = livePrice;
+        if (livePrice < last.low) last.low = livePrice;
+      }
+      return { bars: parsed.slice(-55), marketState, isOpen, livePrice };
     };
 
     try {
-      const { bars: initialBars, marketState } = await fetchChart();
+      const { bars: initialBars, marketState, isOpen, livePrice } = await fetchChart();
       if (this.disposed || initialBars.length === 0) {
         if (!this.disposed) this.startSimulatorFeed('Yahoo returned empty bars — Simulator');
         return;
       }
 
       this.bars = initialBars;
-      this.simPrice = initialBars[initialBars.length - 1].close;
+      this.simPrice = livePrice ?? initialBars[initialBars.length - 1].close;
       this.callbacks.onBars([...this.bars]);
       this.seedHeatmapAndBubblesFromBars(this.bars);
 
-      const isMarketOpen =
-        marketState === 'REGULAR' || marketState === 'PRE' || marketState === 'POST';
-
-      if (!isMarketOpen) {
+      if (!isOpen) {
         // Weekend / Market Closed: show real last session data honestly, NO fake ticks!
         this.callbacks.onMarketState?.('CLOSED');
         this.callbacks.onStatus(
@@ -310,22 +333,39 @@ export class MarketFeedManager {
 
       this.callbacks.onMarketState?.('LIVE');
       this.callbacks.onStatus('live', `Yahoo ${marketState} (${yahooSym})`);
+      this.emitDerivedBook(this.simPrice);
 
       // Optional Polygon.io live WebSocket if user configured a key
       if (this.polygonKey && !yahooSym.includes('=')) {
         this.connectPolygonWs(yahooSym, this.polygonKey);
       }
 
-      // Poll Yahoo every 1.5s during open session for fast candle updates
+      // Poll Yahoo every 1.5s during open session for fast candle & DOM updates
       this.pollTimer = window.setInterval(async () => {
         if (this.disposed) return;
         try {
           const fresh = await fetchChart();
           if (this.disposed || fresh.bars.length === 0) return;
-          this.simPrice = fresh.bars[fresh.bars.length - 1].close;
+          const nextPrice = fresh.livePrice ?? fresh.bars[fresh.bars.length - 1].close;
+          const prevPrice = this.simPrice;
+          this.simPrice = nextPrice;
           this.bars = fresh.bars;
           this.callbacks.onBars([...this.bars]);
-          this.emitDerivedBook(this.simPrice);
+          this.emitDerivedBook(nextPrice);
+
+          // Emit a live trade tick on price change so T&S tape & 30s bubbles update in real-time
+          if (nextPrice !== prevPrice) {
+            const side = nextPrice >= prevPrice ? 'buy' : 'sell';
+            const size = this.randomTradeSize(Math.random() < 0.15);
+            this.ingestTrade({
+              id: `yh-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              time: Date.now(),
+              price: nextPrice,
+              size,
+              side,
+              isWhale: size >= this.instrument.whaleThreshold,
+            });
+          }
         } catch {
           // Keep existing bars on transient poll error
         }

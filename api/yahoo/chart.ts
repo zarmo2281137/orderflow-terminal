@@ -7,14 +7,16 @@ export default async function handler(req: any, res: any) {
       String(symbol)
     )}?interval=${encodeURIComponent(String(interval))}&range=${encodeURIComponent(
       String(range)
-    )}&includePrePost=true`;
+    )}&includePrePost=true&_t=${Date.now()}`;
 
     const upstream = await fetch(target, {
       headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+      cache: 'no-store',
     });
     const text = await upstream.text();
     res.statusCode = upstream.status;
     res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.end(text);
   } catch (err: any) {
