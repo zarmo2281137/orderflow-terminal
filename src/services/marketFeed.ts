@@ -32,6 +32,10 @@ export class MarketFeedManager {
   private trades: TradeTick[] = [];
   private heatmapCols: HeatmapColumn[] = [];
   private bubbles: OrderBubble[] = [];
+  private bubbleBuckets = new Map<
+    number,
+    { buyVol: number; sellVol: number; sumPriceVol: number; totalVol: number }
+  >();
 
   private instrument: Instrument;
   private timeframe: Timeframe;
@@ -296,7 +300,7 @@ export class MarketFeedManager {
         this.connectPolygonWs(yahooSym, this.polygonKey);
       }
 
-      // Poll Yahoo every 5s during open session
+      // Poll Yahoo every 1.5s during open session for fast candle updates
       this.pollTimer = window.setInterval(async () => {
         if (this.disposed) return;
         try {
@@ -308,7 +312,7 @@ export class MarketFeedManager {
         } catch {
           // Keep existing bars on transient poll error
         }
-      }, 5000);
+      }, 1500);
     } catch {
       if (!this.disposed) {
         this.startSimulatorFeed('Yahoo unreachable — using Simulator');
@@ -557,20 +561,48 @@ export class MarketFeedManager {
       this.bars = [...this.bars.slice(0, -1), updated];
     }
 
-    if (tick.isWhale) {
-      this.bubbles = [
-        ...this.bubbles.slice(-79),
-        {
-          id: tick.id,
-          time: barTime,
-          price: quantizePrice(tick.price, this.priceStep),
-          size: tick.size,
-          side: tick.side,
-          isWhale: true,
-        },
-      ];
-      this.callbacks.onBubbles(this.bubbles);
+    // Aggregate into 10-second bubbles: net difference between buy and sell orders
+    const bucketTime = Math.floor(tick.time / 10_000) * 10_000;
+    const bucket = this.bubbleBuckets.get(bucketTime) ?? {
+      buyVol: 0,
+      sellVol: 0,
+      sumPriceVol: 0,
+      totalVol: 0,
+    };
+    if (tick.side === 'buy') bucket.buyVol += tick.size;
+    else bucket.sellVol += tick.size;
+    bucket.sumPriceVol += tick.price * tick.size;
+    bucket.totalVol += tick.size;
+    this.bubbleBuckets.set(bucketTime, bucket);
+
+    // Keep only recent 120 10s buckets
+    if (this.bubbleBuckets.size > 120) {
+      const oldestKey = this.bubbleBuckets.keys().next().value;
+      if (oldestKey !== undefined) this.bubbleBuckets.delete(oldestKey);
     }
+
+    const netDiff = bucket.buyVol - bucket.sellVol;
+    const absDiff = Math.abs(netDiff);
+    const bubblePrice =
+      bucket.totalVol > 0 ? bucket.sumPriceVol / bucket.totalVol : tick.price;
+    const bubbleId = `b10s-${bucketTime}`;
+    const updatedBubble: OrderBubble = {
+      id: bubbleId,
+      time: bucketTime,
+      price: quantizePrice(bubblePrice, this.priceStep),
+      size: absDiff > 0 ? absDiff : bucket.totalVol,
+      side: netDiff >= 0 ? 'buy' : 'sell',
+      isWhale: absDiff >= this.instrument.whaleThreshold,
+    };
+
+    const existingBubbleIdx = this.bubbles.findIndex((b) => b.id === bubbleId);
+    if (existingBubbleIdx >= 0) {
+      this.bubbles[existingBubbleIdx] = updatedBubble;
+      this.bubbles = [...this.bubbles];
+    } else {
+      this.bubbles = [...this.bubbles.slice(-119), updatedBubble];
+    }
+    this.callbacks.onBubbles(this.bubbles);
 
     this.callbacks.onBars(this.bars);
   }

@@ -501,9 +501,27 @@ export const FootprintChart: React.FC<FootprintChartProps> = ({
       drawGexLine(gex.zeroGamma, '#c084fc', 'ZERO GAMMA FLIP', '0γ');
     }
 
-    // 6. Candlesticks + Footprint Clusters
-    // Clean threshold: only render text if zoom is comfortable (prevents number soup)
+    // 6. Candlesticks + Footprint Clusters (OR Bookmap Price Line in Heatmap + Bubbles mode)
+    const isBookmapMode = showHeatmap && showBubbles && !showClusters;
     const showText = showClusters && barWidth >= 62 && stepPx >= 14;
+
+    if (isBookmapMode && visibleBars.length > 0) {
+      // Draw continuous Bookmap-style price line instead of candlesticks
+      ctx.save();
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = 2;
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      visibleBars.forEach((bar, i) => {
+        const x = i * barWidth + barWidth / 2;
+        const y = priceToY(bar.close);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
+
     visibleBars.forEach((bar, i) => {
       const slotX = i * barWidth;
       const candleW = showClusters
@@ -513,26 +531,28 @@ export const FootprintChart: React.FC<FootprintChartProps> = ({
       const clusterX = candleX + candleW + 3;
       const clusterW = Math.max(12, barWidth - candleW - 10);
 
-      const isBull = bar.close >= bar.open;
-      const barCol = isBull ? '#26a69a' : '#ef5350';
+      if (!isBookmapMode) {
+        const isBull = bar.close >= bar.open;
+        const barCol = isBull ? '#26a69a' : '#ef5350';
 
-      const yHigh = priceToY(bar.high);
-      const yLow = priceToY(bar.low);
-      const yOpen = priceToY(bar.open);
-      const yClose = priceToY(bar.close);
-      if (yLow >= 0 && yHigh <= mainH) {
-        ctx.strokeStyle = barCol;
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(candleX + candleW / 2, Math.max(0, yHigh));
-        ctx.lineTo(candleX + candleW / 2, Math.min(mainH, yLow));
-        ctx.stroke();
+        const yHigh = priceToY(bar.high);
+        const yLow = priceToY(bar.low);
+        const yOpen = priceToY(bar.open);
+        const yClose = priceToY(bar.close);
+        if (yLow >= 0 && yHigh <= mainH) {
+          ctx.strokeStyle = barCol;
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(candleX + candleW / 2, Math.max(0, yHigh));
+          ctx.lineTo(candleX + candleW / 2, Math.min(mainH, yLow));
+          ctx.stroke();
 
-        const bTop = Math.max(0, Math.min(yOpen, yClose));
-        const bBot = Math.min(mainH, Math.max(yOpen, yClose));
-        if (bBot > bTop) {
-          ctx.fillStyle = barCol;
-          ctx.fillRect(candleX, bTop, candleW, Math.max(2, bBot - bTop));
+          const bTop = Math.max(0, Math.min(yOpen, yClose));
+          const bBot = Math.min(mainH, Math.max(yOpen, yClose));
+          if (bBot > bTop) {
+            ctx.fillStyle = barCol;
+            ctx.fillRect(candleX, bTop, candleW, Math.max(2, bBot - bTop));
+          }
         }
       }
 
@@ -641,10 +661,12 @@ export const FootprintChart: React.FC<FootprintChartProps> = ({
       }
     });
 
-    // 7. Order Bubbles (Whale Executed + Live Resting Open Orders)
+    // 7. Order Bubbles (10-second Net Buy/Sell Imbalance + Live Resting Open Orders)
     if (showBubbles) {
-      const barTimeToIdx = new Map<number, number>();
-      visibleBars.forEach((b, idx) => barTimeToIdx.set(b.time, idx));
+      const tfMs =
+        visibleBars.length >= 2
+          ? Math.max(10_000, visibleBars[1].time - visibleBars[0].time)
+          : 60_000;
       const maxBubbleSize = Math.max(
         1,
         ...bubbles.map((b) => b.size),
@@ -652,25 +674,35 @@ export const FootprintChart: React.FC<FootprintChartProps> = ({
       );
 
       for (const b of bubbles) {
-        const idx = barTimeToIdx.get(b.time);
-        if (idx === undefined) continue;
-        const cx = idx * barWidth + barWidth * 0.54;
-        const cy = priceToY(b.price);
-        if (cy < 12 || cy > mainH - 12) continue;
+        // Find which visible bar contains this 10s bubble timestamp
+        let barIdx = -1;
+        for (let idx = 0; idx < visibleBars.length; idx++) {
+          const bt = visibleBars[idx].time;
+          if (b.time >= bt && b.time < bt + tfMs) {
+            barIdx = idx;
+            break;
+          }
+        }
+        if (barIdx === -1) continue;
 
-        const r = Math.min(20, Math.max(9, 8 + Math.sqrt(b.size / maxBubbleSize) * 12));
+        const frac = (b.time - visibleBars[barIdx].time) / tfMs;
+        const cx = barIdx * barWidth + frac * barWidth;
+        const cy = priceToY(b.price);
+        if (cy < 12 || cy > mainH - 12 || cx < 0 || cx > plotW) continue;
+
+        const r = Math.min(28, Math.max(10, 10 + Math.sqrt(b.size / maxBubbleSize) * 18));
         ctx.save();
         ctx.beginPath();
         ctx.arc(cx, cy, r, 0, Math.PI * 2);
         ctx.fillStyle =
-          b.side === 'buy' ? 'rgba(16, 185, 129, 0.30)' : 'rgba(239, 68, 68, 0.30)';
+          b.side === 'buy' ? 'rgba(16, 185, 129, 0.38)' : 'rgba(239, 68, 68, 0.38)';
         ctx.fill();
-        ctx.lineWidth = 1.5;
+        ctx.lineWidth = 1.75;
         ctx.strokeStyle = b.side === 'buy' ? '#34d399' : '#f87171';
         ctx.stroke();
 
-        ctx.fillStyle = '#f8fafc';
-        ctx.font = 'bold 9px JetBrains Mono, monospace';
+        ctx.fillStyle = '#ffffff';
+        ctx.font = `bold ${r >= 16 ? 10 : 9}px JetBrains Mono, monospace`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(formatCompact(b.size, instrument.volDecimals), cx, cy);
