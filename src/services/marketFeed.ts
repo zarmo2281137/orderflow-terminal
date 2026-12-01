@@ -139,18 +139,37 @@ export class MarketFeedManager {
           levels.set(qp, totalLiq);
         }
 
-        if (cell && cell.totalVol > avgVol * 0.34 && bubbles.length < 55) {
+      }
+      cols.push({ time: bar.time, levels });
+
+      // Seed 10-second net-delta bubbles along the bar's price path
+      const tfMs = TIMEFRAME_MS[this.timeframe];
+      const subCount = Math.min(6, Math.max(2, Math.floor(tfMs / 10_000)));
+      const barCells = Array.from(bar.clusters.values());
+      for (let s = 0; s < subCount; s++) {
+        const subTime = bar.time + Math.floor((s / subCount) * tfMs);
+        const frac = s / Math.max(1, subCount - 1);
+        const interpPrice =
+          bar.open +
+          (bar.close - bar.open) * frac +
+          (s % 2 === 0 ? 0.35 : -0.35) * (bar.high - bar.low) * 0.25;
+        const cell = barCells[s % Math.max(1, barCells.length)];
+        const netDiff = cell ? cell.askVol - cell.bidVol : bar.delta / subCount;
+        const absDiff = Math.abs(netDiff);
+        if (absDiff > 0 && bubbles.length < 115) {
           bubbles.push({
-            id: `hist-${bar.time}-${qp}`,
-            time: bar.time,
-            price: qp,
-            size: cell.totalVol,
-            side: cell.askVol >= cell.bidVol ? 'buy' : 'sell',
-            isWhale: true,
+            id: `seed-${subTime}-${s}`,
+            time: subTime,
+            price: quantizePrice(
+              Math.min(bar.high, Math.max(bar.low, interpPrice)),
+              this.priceStep
+            ),
+            size: absDiff,
+            side: netDiff >= 0 ? 'buy' : 'sell',
+            isWhale: absDiff >= this.instrument.whaleThreshold,
           });
         }
       }
-      cols.push({ time: bar.time, levels });
     }
 
     this.heatmapCols = cols;

@@ -694,13 +694,33 @@ export const FootprintChart: React.FC<FootprintChartProps> = ({
         ctx.save();
         ctx.beginPath();
         ctx.arc(cx, cy, r, 0, Math.PI * 2);
-        ctx.fillStyle =
-          b.side === 'buy' ? 'rgba(16, 185, 129, 0.38)' : 'rgba(239, 68, 68, 0.38)';
+
+        // 3D glossy sphere gradient (Bookmap-style)
+        const grad = ctx.createRadialGradient(
+          cx - r * 0.3,
+          cy - r * 0.3,
+          r * 0.1,
+          cx,
+          cy,
+          r
+        );
+        if (b.side === 'buy') {
+          grad.addColorStop(0, 'rgba(110, 231, 183, 0.92)');
+          grad.addColorStop(0.55, 'rgba(16, 185, 129, 0.78)');
+          grad.addColorStop(1, 'rgba(6, 95, 70, 0.85)');
+        } else {
+          grad.addColorStop(0, 'rgba(252, 165, 165, 0.92)');
+          grad.addColorStop(0.55, 'rgba(239, 68, 68, 0.78)');
+          grad.addColorStop(1, 'rgba(127, 29, 29, 0.85)');
+        }
+        ctx.fillStyle = grad;
         ctx.fill();
-        ctx.lineWidth = 1.75;
+        ctx.lineWidth = 1.25;
         ctx.strokeStyle = b.side === 'buy' ? '#34d399' : '#f87171';
         ctx.stroke();
 
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+        ctx.shadowBlur = 3;
         ctx.fillStyle = '#ffffff';
         ctx.font = `bold ${r >= 16 ? 10 : 9}px JetBrains Mono, monospace`;
         ctx.textAlign = 'center';
