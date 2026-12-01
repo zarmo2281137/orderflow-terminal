@@ -325,6 +325,7 @@ export class MarketFeedManager {
           this.simPrice = fresh.bars[fresh.bars.length - 1].close;
           this.bars = fresh.bars;
           this.callbacks.onBars([...this.bars]);
+          this.emitDerivedBook(this.simPrice);
         } catch {
           // Keep existing bars on transient poll error
         }
@@ -736,6 +737,11 @@ export class MarketFeedManager {
       : base * (0.04 + Math.random() * 0.45);
     const factor = Math.pow(10, this.instrument.volDecimals);
     return Math.max(1 / factor, Math.round(raw * factor) / factor);
+  }
+
+  private emitDerivedBook(mid: number): void {
+    this.simPrice = mid;
+    this.emitSimOrderBook();
   }
 
   private emitSimOrderBook(): void {
