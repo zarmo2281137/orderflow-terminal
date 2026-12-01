@@ -115,8 +115,10 @@ export class MarketFeedManager {
     for (let p = qSessionLow; p <= qSessionHigh + this.priceStep * 0.001; p += this.priceStep) {
       const qp = quantizePrice(p, this.priceStep);
       idxCounter++;
-      if (idxCounter % 4 === 0 || Math.round(qp) % 5 === 0) {
-        persistentWalls.set(qp, avgVol * (0.45 + Math.random() * 0.95));
+      if (idxCounter % 3 === 0 || Math.round(qp) % 5 === 0) {
+        persistentWalls.set(qp, avgVol * (0.55 + Math.random() * 0.75));
+      } else {
+        persistentWalls.set(qp, avgVol * (0.12 + Math.random() * 0.18));
       }
     }
 
@@ -184,8 +186,10 @@ export class MarketFeedManager {
     const lastBar = this.bars[this.bars.length - 1];
     if (!lastBar) return;
 
-    // Preserve any far-away historical levels and overlay fresh deep order book buckets
-    const prevCol = this.heatmapCols.find((c) => c.time === lastBar.time);
+    // Preserve any far-away historical levels (or carry forward from previous bar) and overlay fresh deep order book buckets
+    const prevCol =
+      this.heatmapCols.find((c) => c.time === lastBar.time) ??
+      this.heatmapCols[this.heatmapCols.length - 1];
     const levels = new Map<number, number>(prevCol ? prevCol.levels : []);
 
     const bidSource = allBids
@@ -205,7 +209,9 @@ export class MarketFeedManager {
       bucketTotals.set(qp, (bucketTotals.get(qp) ?? 0) + a.size);
     }
     for (const [qp, sz] of bucketTotals.entries()) {
-      levels.set(qp, sz);
+      // Scale derived book size up if historical bar volume is much larger (e.g. QQQ/SPY shares)
+      const prevLiq = levels.get(qp) ?? 0;
+      levels.set(qp, Math.max(sz, prevLiq * 0.85));
     }
 
     const existingIdx = this.heatmapCols.findIndex((c) => c.time === lastBar.time);
