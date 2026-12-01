@@ -356,7 +356,7 @@ export class MarketFeedManager {
           // Emit a live trade tick on price change so T&S tape & 30s bubbles update in real-time
           if (nextPrice !== prevPrice) {
             const side = nextPrice >= prevPrice ? 'buy' : 'sell';
-            const size = this.randomTradeSize(Math.random() < 0.15);
+            const size = this.randomSimSize(Math.random() < 0.15);
             this.ingestTrade({
               id: `yh-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
               time: Date.now(),
