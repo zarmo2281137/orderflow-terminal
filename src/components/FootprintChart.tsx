@@ -690,7 +690,7 @@ export const FootprintChart: React.FC<FootprintChartProps> = ({
         const cy = priceToY(b.price);
         if (cy < 12 || cy > mainH - 12 || cx < 0 || cx > plotW) continue;
 
-        const r = Math.min(28, Math.max(10, 10 + Math.sqrt(b.size / maxBubbleSize) * 18));
+        const r = Math.min(32, Math.max(13, 13 + Math.sqrt(b.size / maxBubbleSize) * 19));
         ctx.save();
         ctx.beginPath();
         ctx.arc(cx, cy, r, 0, Math.PI * 2);
@@ -719,13 +719,15 @@ export const FootprintChart: React.FC<FootprintChartProps> = ({
         ctx.strokeStyle = b.side === 'buy' ? '#34d399' : '#f87171';
         ctx.stroke();
 
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
-        ctx.shadowBlur = 3;
-        ctx.fillStyle = '#ffffff';
-        ctx.font = `bold ${r >= 16 ? 10 : 9}px JetBrains Mono, monospace`;
+        const label = formatCompact(b.size, instrument.volDecimals);
+        ctx.font = `bold ${r >= 20 ? 11 : 10}px JetBrains Mono, monospace`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(formatCompact(b.size, instrument.volDecimals), cx, cy);
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
+        ctx.strokeText(label, cx, cy);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(label, cx, cy);
         ctx.restore();
       }
 

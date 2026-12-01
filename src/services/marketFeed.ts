@@ -142,9 +142,9 @@ export class MarketFeedManager {
       }
       cols.push({ time: bar.time, levels });
 
-      // Seed 10-second net-delta bubbles along the bar's price path
+      // Seed 30-second net-delta bubbles along the bar's price path
       const tfMs = TIMEFRAME_MS[this.timeframe];
-      const subCount = Math.min(6, Math.max(2, Math.floor(tfMs / 10_000)));
+      const subCount = Math.min(10, Math.max(2, Math.floor(tfMs / 30_000)));
       const barCells = Array.from(bar.clusters.values());
       for (let s = 0; s < subCount; s++) {
         const subTime = bar.time + Math.floor((s / subCount) * tfMs);
@@ -577,8 +577,8 @@ export class MarketFeedManager {
       this.bars = [...this.bars.slice(0, -1), updated];
     }
 
-    // Aggregate into 10-second bubbles: net difference between buy and sell orders
-    const bucketTime = Math.floor(tick.time / 10_000) * 10_000;
+    // Aggregate into 30-second bubbles: net difference between buy and sell orders
+    const bucketTime = Math.floor(tick.time / 30_000) * 30_000;
     const bucket = this.bubbleBuckets.get(bucketTime) ?? {
       buyVol: 0,
       sellVol: 0,
@@ -591,7 +591,7 @@ export class MarketFeedManager {
     bucket.totalVol += tick.size;
     this.bubbleBuckets.set(bucketTime, bucket);
 
-    // Keep only recent 120 10s buckets
+    // Keep only recent 120 30s buckets
     if (this.bubbleBuckets.size > 120) {
       const oldestKey = this.bubbleBuckets.keys().next().value;
       if (oldestKey !== undefined) this.bubbleBuckets.delete(oldestKey);
@@ -601,7 +601,7 @@ export class MarketFeedManager {
     const absDiff = Math.abs(netDiff);
     const bubblePrice =
       bucket.totalVol > 0 ? bucket.sumPriceVol / bucket.totalVol : tick.price;
-    const bubbleId = `b10s-${bucketTime}`;
+    const bubbleId = `b30s-${bucketTime}`;
     const updatedBubble: OrderBubble = {
       id: bubbleId,
       time: bucketTime,
