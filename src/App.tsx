@@ -183,13 +183,13 @@ export const App: React.FC = () => {
   const lastPrice = lastBar?.close ?? book?.midPrice ?? instrument.basePrice;
 
   const [scalpBoard, setScalpBoard] = useState<ScalpReactionBoard>(() =>
-    generatePendingSetups(lastPrice, bars, null, [], [], vp, amt, gex, instrument)
+    generatePendingSetups(lastPrice, bars, null, [], heatmapCols, vp, amt, gex, instrument)
   );
 
   useEffect(() => {
     // Immediate calculation on instrument switch or structure change
     setScalpBoard(
-      generatePendingSetups(lastPrice, bars, null, [], [], vp, amt, gex, instrument)
+      generatePendingSetups(lastPrice, bars, null, [], heatmapCols, vp, amt, gex, instrument)
     );
   }, [instrument.symbol, bars.length, vp.pocPrice, vp.vah, vp.val, gex?.callWall, gex?.putWall]);
 
@@ -197,11 +197,11 @@ export const App: React.FC = () => {
     // Smooth, stable polling interval (every 4s) to update distances without micro-tick jitter
     const timer = window.setInterval(() => {
       setScalpBoard(
-        generatePendingSetups(lastPrice, bars, null, [], [], vp, amt, gex, instrument)
+        generatePendingSetups(lastPrice, bars, null, [], heatmapCols, vp, amt, gex, instrument)
       );
     }, 4000);
     return () => window.clearInterval(timer);
-  }, [lastPrice, bars, vp, amt, gex, instrument]);
+  }, [lastPrice, bars, heatmapCols, vp, amt, gex, instrument]);
   const sessionChangePct =
     firstBar && lastBar && firstBar.open > 0
       ? ((lastBar.close - firstBar.open) / firstBar.open) * 100

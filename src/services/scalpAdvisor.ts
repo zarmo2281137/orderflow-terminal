@@ -41,7 +41,7 @@ export function generatePendingSetups(
   bars: FootprintBar[],
   _book: OrderBookState | null,
   _trades: TradeTick[],
-  _heatmapCols: HeatmapColumn[],
+  heatmapCols: HeatmapColumn[],
   vp: VolumeProfileResult,
   amt: AmtAnalysis,
   gex: GexSummary | null,
@@ -61,6 +61,22 @@ export function generatePendingSetups(
   const tick = instrument.tickSize;
   const defStep = instrument.defaultPriceStep;
   const buffer = Math.max(tick * 4, defStep * 1.2);
+
+  // 0. EXTRACT STRONGEST HEATMAP LIQUIDITY WALLS (RESTING LIMIT ORDERS)
+  let hmAskWall: { price: number; size: number } | null = null;
+  let hmBidWall: { price: number; size: number } | null = null;
+  const latestCol = heatmapCols.length > 0 ? heatmapCols[heatmapCols.length - 1] : null;
+  if (latestCol && latestCol.levels.size > 0) {
+    const minDist = lastPrice * 0.001; // Ignore micro-noise < 0.1% from current price
+    for (const [p, sz] of latestCol.levels.entries()) {
+      if (p > lastPrice + minDist) {
+        if (!hmAskWall || sz > hmAskWall.size) hmAskWall = { price: p, size: sz };
+      } else if (p < lastPrice - minDist && p > 0) {
+        if (!hmBidWall || sz > hmBidWall.size) hmBidWall = { price: p, size: sz };
+      }
+    }
+  }
+  const isLiveL2 = instrument.source === 'binance';
 
   // 1. ANCHOR MAJOR STRUCTURAL RESISTANCE (Above Current Price)
   // High quality priority: GEX Call Wall, Session VAH, IB High
@@ -127,6 +143,16 @@ export function generatePendingSetups(
     lowerName = 'IB Low (Мінімум першої години)';
     lowerConfluence = 'Initial Balance Low американської сесії';
     lowerGrade = 'B';
+  }
+
+  // Confluence boost if Heatmap resting wall aligns with major GEX/AMT level
+  if (hmAskWall && Math.abs(hmAskWall.price - upperLevel) / lastPrice < 0.0035) {
+    upperGrade = 'A+';
+    upperConfluence += ` + Стіна ліквідності Heatmap (${Math.round(hmAskWall.size)})`;
+  }
+  if (hmBidWall && Math.abs(hmBidWall.price - lowerLevel) / lastPrice < 0.0035) {
+    lowerGrade = 'A+';
+    lowerConfluence += ` + Стіна ліквідності Heatmap (${Math.round(hmBidWall.size)})`;
   }
 
   // Primary Center Magnet (POC or VWAP)
@@ -275,6 +301,86 @@ export function generatePendingSetups(
       status: getStatus(distPct),
       volumeCriteria: `Каскад спрацювання Stop Loss лонгістів, розрив ліквідності у стакані.`,
       confluenceReason: `${lowerConfluence} + пробій імпульсу вниз`,
+    });
+  }
+
+  // =========================================================================
+  // SETUP 5: HEATMAP RESTING ASK WALL (LIQUIDITY ABSORPTION / SHORT)
+  // =========================================================================
+  if (
+    hmAskWall &&
+    Math.abs(hmAskWall.price - upperLevel) / lastPrice >= 0.002
+  ) {
+    const trigger = Number(hmAskWall.price.toFixed(dec));
+    const sl = Number((trigger + buffer * 1.4).toFixed(dec));
+    const tp1 = Number(centerTarget.toFixed(dec));
+    const tp2 = Number((lowerLevel + buffer).toFixed(dec));
+    const risk = Math.max(tick * 3, sl - trigger);
+    const reward = Math.max(tick * 3, trigger - tp1);
+    const distPts = trigger - lastPrice;
+    const distPct = (distPts / lastPrice) * 100;
+    const wallSizeFmt = hmAskWall.size >= 1000 ? `${(hmAskWall.size / 1000).toFixed(1)}K` : hmAskWall.size.toFixed(instrument.volDecimals);
+
+    setups.push({
+      id: 'hm-ask-wall',
+      grade: isLiveL2 ? 'A' : 'B',
+      type: 'REVERSAL_BOUNCE',
+      direction: 'SHORT',
+      levelName: `Heatmap Ask Стіна (${wallSizeFmt})`,
+      triggerPrice: trigger,
+      condition: `Підхід ціни до великого скупчення лімітних ордерів на продаж (${wallSizeFmt}) на Heatmap.`,
+      executionTrigger: `Вхід у SHORT при поглинанні маркет-покупок (утримання стіни в DOM без проїдання).`,
+      stopLoss: sl,
+      takeProfit1: tp1,
+      takeProfit2: tp2,
+      riskReward: `1 : ${(reward / risk).toFixed(1)}`,
+      distancePct: distPct,
+      distancePts: distPts,
+      status: getStatus(distPct),
+      volumeCriteria: `Великий кластер лімітів на продаж, кульмінація дельти на підході.`,
+      confluenceReason: isLiveL2
+        ? `Реальний L2 стакан Binance: скупчення лімітних ордерів Ask (${wallSizeFmt})`
+        : `Теплова карта ліквідності (магніт ціни та зона лімітного опору)`,
+    });
+  }
+
+  // =========================================================================
+  // SETUP 6: HEATMAP RESTING BID WALL (LIQUIDITY ABSORPTION / LONG)
+  // =========================================================================
+  if (
+    hmBidWall &&
+    Math.abs(hmBidWall.price - lowerLevel) / lastPrice >= 0.002
+  ) {
+    const trigger = Number(hmBidWall.price.toFixed(dec));
+    const sl = Number((trigger - buffer * 1.4).toFixed(dec));
+    const tp1 = Number(centerTarget.toFixed(dec));
+    const tp2 = Number((upperLevel - buffer).toFixed(dec));
+    const risk = Math.max(tick * 3, trigger - sl);
+    const reward = Math.max(tick * 3, tp1 - trigger);
+    const distPts = lastPrice - trigger;
+    const distPct = (distPts / lastPrice) * 100;
+    const wallSizeFmt = hmBidWall.size >= 1000 ? `${(hmBidWall.size / 1000).toFixed(1)}K` : hmBidWall.size.toFixed(instrument.volDecimals);
+
+    setups.push({
+      id: 'hm-bid-wall',
+      grade: isLiveL2 ? 'A' : 'B',
+      type: 'REVERSAL_BOUNCE',
+      direction: 'LONG',
+      levelName: `Heatmap Bid Стіна (${wallSizeFmt})`,
+      triggerPrice: trigger,
+      condition: `Спуск ціни до великого скупчення лімітних ордерів на покупку (${wallSizeFmt}) на Heatmap.`,
+      executionTrigger: `Вхід у LONG при поглинанні агресивних продажів об стіну в DOM.`,
+      stopLoss: sl,
+      takeProfit1: tp1,
+      takeProfit2: tp2,
+      riskReward: `1 : ${(reward / risk).toFixed(1)}`,
+      distancePct: distPct,
+      distancePts: distPts,
+      status: getStatus(distPct),
+      volumeCriteria: `Великий кластер лімітів на покупку, позитивна реакція дельти.`,
+      confluenceReason: isLiveL2
+        ? `Реальний L2 стакан Binance: скупчення лімітних ордерів Bid (${wallSizeFmt})`
+        : `Теплова карта ліквідності (магніт ціни та зона лімітної підтримки)`,
     });
   }
 
