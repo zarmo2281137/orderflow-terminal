@@ -111,11 +111,18 @@ export class MarketFeedManager {
 
     // Build persistent institutional resting walls above & below current price
     const persistentWalls = new Map<number, number>();
+    const isLiveBinance = this.instrument.source === 'binance';
     let idxCounter = 0;
     for (let p = qSessionLow; p <= qSessionHigh + this.priceStep * 0.001; p += this.priceStep) {
       const qp = quantizePrice(p, this.priceStep);
       idxCounter++;
-      if (idxCounter % 3 === 0 || Math.round(qp) % 5 === 0) {
+      if (isLiveBinance) {
+        // For live Binance L2 feeds (PAXGUSDT, BTCUSDT), only seed sparse round-number anchor walls
+        // so real L2 depth walls stand out clearly without clutter
+        if (Math.round(qp) % 5 === 0) {
+          persistentWalls.set(qp, avgVol * (0.45 + Math.random() * 0.55));
+        }
+      } else if (idxCounter % 3 === 0 || Math.round(qp) % 5 === 0) {
         persistentWalls.set(qp, avgVol * (0.55 + Math.random() * 0.75));
       } else {
         persistentWalls.set(qp, avgVol * (0.12 + Math.random() * 0.18));

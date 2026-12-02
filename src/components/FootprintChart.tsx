@@ -50,22 +50,22 @@ function formatTime(ts: number): string {
 }
 
 function heatmapColor(intensity: number): string {
-  // Classic Bookmap / Sierra Chart colormap: navy -> royal blue -> cyan -> yellow -> orange
+  // High-contrast Bookmap colormap: hide noise, make major liquidity walls pop
   const t = Math.min(1, Math.max(0, intensity));
-  if (t < 0.25) {
-    const a = t / 0.25;
-    return `rgba(26, 35, 126, ${0.15 + a * 0.25})`;
+  if (t < 0.42) {
+    const a = (t - 0.25) / 0.17;
+    return `rgba(30, 58, 138, ${0.12 + Math.max(0, a) * 0.22})`;
   }
-  if (t < 0.55) {
-    const a = (t - 0.25) / 0.3;
-    return `rgba(3, 169, 244, ${0.35 + a * 0.3})`;
+  if (t < 0.65) {
+    const a = (t - 0.42) / 0.23;
+    return `rgba(14, 165, 233, ${0.32 + a * 0.28})`;
   }
-  if (t < 0.8) {
-    const a = (t - 0.55) / 0.25;
-    return `rgba(255, 214, 0, ${0.55 + a * 0.3})`;
+  if (t < 0.85) {
+    const a = (t - 0.65) / 0.2;
+    return `rgba(250, 204, 21, ${0.65 + a * 0.25})`;
   }
-  const a = (t - 0.8) / 0.2;
-  return `rgba(255, 109, 0, ${0.75 + a * 0.25})`;
+  const a = (t - 0.85) / 0.15;
+  return `rgba(249, 115, 22, ${0.85 + a * 0.15})`;
 }
 
 export const FootprintChart: React.FC<FootprintChartProps> = ({
@@ -289,7 +289,7 @@ export const FootprintChart: React.FC<FootprintChartProps> = ({
           const y = priceToY(p) - cellH / 2;
           if (y + cellH < 0 || y > mainH) continue;
           const intensity = liq / heatmapMap.maxLiq;
-          if (intensity < 0.08) continue;
+          if (intensity < 0.26) continue;
 
           ctx.fillStyle = heatmapColor(intensity);
           ctx.fillRect(x, y, barWidth, cellH);
