@@ -143,6 +143,12 @@ export interface GexSummary {
   regime: 'POSITIVE_GAMMA' | 'NEGATIVE_GAMMA';
   strikes: GexStrike[];
   lastUpdate: number;
+  impliedVolPct?: number;
+  expectedMove1d?: number;
+  ivUpper1?: number;
+  ivLower1?: number;
+  ivUpperHalf?: number;
+  ivLowerHalf?: number;
 }
 
 export type ConnectionStatus = 'connecting' | 'live' | 'simulated' | 'error';

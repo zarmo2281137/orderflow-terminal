@@ -499,6 +499,12 @@ export const FootprintChart: React.FC<FootprintChartProps> = ({
       drawGexLine(gex.callWall, '#10b981', 'GEX CALL WALL', 'CW');
       drawGexLine(gex.putWall, '#ef4444', 'GEX PUT WALL', 'PW');
       drawGexLine(gex.zeroGamma, '#c084fc', 'ZERO GAMMA FLIP', '0γ');
+      if (gex.ivUpper1) {
+        drawGexLine(gex.ivUpper1, '#38bdf8', `IV +1σ WALL (${gex.impliedVolPct ?? 0}%)`, '+1σ');
+      }
+      if (gex.ivLower1) {
+        drawGexLine(gex.ivLower1, '#38bdf8', `IV -1σ WALL (${gex.impliedVolPct ?? 0}%)`, '-1σ');
+      }
     }
 
     // 6. Candlesticks + Footprint Clusters (OR Bookmap Price Line in Heatmap + Bubbles mode)
@@ -1283,6 +1289,7 @@ export const FootprintChart: React.FC<FootprintChartProps> = ({
           >
             <span className="gex-tag-desktop">
               {gex.regime === 'POSITIVE_GAMMA' ? '+GEX' : '-GEX'} | CW: {gex.callWall.toFixed(instrument.priceDecimals)} | PW: {gex.putWall.toFixed(instrument.priceDecimals)}
+              {gex.impliedVolPct ? ` | IV: ${gex.impliedVolPct.toFixed(1)}%` : ''}
             </span>
             <span className="gex-tag-mobile">
               {gex.regime === 'POSITIVE_GAMMA' ? '+GEX' : '-GEX'}

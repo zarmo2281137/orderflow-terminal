@@ -145,14 +145,22 @@ export function generatePendingSetups(
     lowerGrade = 'B';
   }
 
-  // Confluence boost if Heatmap resting wall aligns with major GEX/AMT level
+  // Confluence boost if Heatmap resting wall or IV Wall aligns with major GEX/AMT level
   if (hmAskWall && Math.abs(hmAskWall.price - upperLevel) / lastPrice < 0.0035) {
     upperGrade = 'A+';
     upperConfluence += ` + Стіна ліквідності Heatmap (${Math.round(hmAskWall.size)})`;
   }
+  if (gex?.ivUpper1 && Math.abs(gex.ivUpper1 - upperLevel) / lastPrice < 0.0045) {
+    upperGrade = 'A+';
+    upperConfluence += ` + IV +1σ Wall (${gex.impliedVolPct ?? 0}%)`;
+  }
   if (hmBidWall && Math.abs(hmBidWall.price - lowerLevel) / lastPrice < 0.0035) {
     lowerGrade = 'A+';
     lowerConfluence += ` + Стіна ліквідності Heatmap (${Math.round(hmBidWall.size)})`;
+  }
+  if (gex?.ivLower1 && Math.abs(gex.ivLower1 - lowerLevel) / lastPrice < 0.0045) {
+    lowerGrade = 'A+';
+    lowerConfluence += ` + IV -1σ Wall (${gex.impliedVolPct ?? 0}%)`;
   }
 
   // Primary Center Magnet (POC or VWAP)

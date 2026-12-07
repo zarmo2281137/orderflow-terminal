@@ -15,7 +15,9 @@ function buildGexSummary(
   symbol: string,
   source: GexSummary['source'],
   spotPrice: number,
-  strikes: GexStrike[]
+  strikes: GexStrike[],
+  ivData?: { impliedVolPct: number; tradingDaysPerYear: number },
+  priceDecimals = 2
 ): GexSummary {
   const sorted = [...strikes].sort((a, b) => a.strike - b.strike);
   let totalNetGex = 0;
@@ -52,6 +54,24 @@ function buildGexSummary(
     }
   }
 
+  let ivMetrics: Pick<
+    GexSummary,
+    'impliedVolPct' | 'expectedMove1d' | 'ivUpper1' | 'ivLower1' | 'ivUpperHalf' | 'ivLowerHalf'
+  > = {};
+
+  if (ivData && ivData.impliedVolPct > 0 && spotPrice > 0) {
+    const ivDec = ivData.impliedVolPct / 100;
+    const em1 = spotPrice * (ivDec / Math.sqrt(ivData.tradingDaysPerYear));
+    ivMetrics = {
+      impliedVolPct: Number(ivData.impliedVolPct.toFixed(1)),
+      expectedMove1d: Number(em1.toFixed(priceDecimals)),
+      ivUpper1: Number((spotPrice + em1).toFixed(priceDecimals)),
+      ivLower1: Number((spotPrice - em1).toFixed(priceDecimals)),
+      ivUpperHalf: Number((spotPrice + em1 * 0.5).toFixed(priceDecimals)),
+      ivLowerHalf: Number((spotPrice - em1 * 0.5).toFixed(priceDecimals)),
+    };
+  }
+
   return {
     symbol,
     source,
@@ -63,6 +83,7 @@ function buildGexSummary(
     regime: totalNetGex >= 0 ? 'POSITIVE_GAMMA' : 'NEGATIVE_GAMMA',
     strikes: sorted,
     lastUpdate: Date.now(),
+    ...ivMetrics,
   };
 }
 
@@ -116,6 +137,10 @@ export async function fetchGexForInstrument(
 
           const strikeMap = new Map<number, { callOi: number; putOi: number }>();
 
+          // Track ATM straddle for real Implied Volatility (IV Walls)
+          let atmRow: any = null;
+          let minAtmDist = Infinity;
+
           for (const r of rows) {
             const rawStrike = parseFloat(String(r.strike ?? '').replace(/,/g, ''));
             if (!Number.isFinite(rawStrike)) continue;
@@ -126,11 +151,57 @@ export async function fetchGexForInstrument(
               callOi: prev.callOi + cOi,
               putOi: prev.putOi + pOi,
             });
+
+            const dist = Math.abs(rawStrike - etfSpot);
+            const cLast = parseFloat(String(r.c_Last ?? ''));
+            const pLast = parseFloat(String(r.p_Last ?? ''));
+            if (dist < minAtmDist && Number.isFinite(cLast) && Number.isFinite(pLast) && cLast > 0 && pLast > 0) {
+              minAtmDist = dist;
+              atmRow = r;
+            }
+          }
+
+          let solvedIv = 0.16;
+          if (atmRow && etfSpot > 0) {
+            const parseMidOrLast = (bidStr: any, askStr: any, lastStr: any) => {
+              const bid = parseFloat(String(bidStr ?? ''));
+              const ask = parseFloat(String(askStr ?? ''));
+              if (Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && ask > 0) {
+                return (bid + ask) / 2;
+              }
+              return parseFloat(String(lastStr ?? '0')) || 0;
+            };
+            const cPrice = parseMidOrLast(atmRow.c_Bid, atmRow.c_Ask, atmRow.c_Last);
+            const pPrice = parseMidOrLast(atmRow.p_Bid, atmRow.p_Ask, atmRow.p_Last);
+            const straddle = cPrice + pPrice;
+
+            // Parse YYMMDD from drillDownURL (e.g. qqq---261207c00665000)
+            let dteDays = 1;
+            const urlMatch = String(atmRow.drillDownURL ?? '').match(/---(\d{2})(\d{2})(\d{2})[cp]/i);
+            if (urlMatch) {
+              const expDate = new Date(
+                2000 + parseInt(urlMatch[1], 10),
+                parseInt(urlMatch[2], 10) - 1,
+                parseInt(urlMatch[3], 10),
+                16,
+                0,
+                0
+              );
+              const diffDays = (expDate.getTime() - Date.now()) / 86_400_000;
+              dteDays = Math.max(0.4, diffDays);
+            }
+            const tExp = dteDays / 365;
+            if (straddle > 0) {
+              const rawIv = straddle / (0.798 * etfSpot * Math.sqrt(tExp));
+              if (Number.isFinite(rawIv) && rawIv > 0.04 && rawIv < 1.5) {
+                solvedIv = rawIv;
+              }
+            }
           }
 
           const strikes: GexStrike[] = [];
           const tYears = 14 / 365;
-          const iv = 0.16;
+          const iv = solvedIv;
 
           for (const [rawK, oi] of strikeMap.entries()) {
             const k = Number((rawK * scale).toFixed(instrument.priceDecimals));
@@ -150,7 +221,17 @@ export async function fetchGexForInstrument(
           }
 
           if (strikes.length >= 4) {
-            const summary = buildGexSummary(instrument.symbol, 'nasdaq-live', spotPrice, strikes);
+            const summary = buildGexSummary(
+              instrument.symbol,
+              'nasdaq-live',
+              spotPrice,
+              strikes,
+              {
+                impliedVolPct: solvedIv * 100,
+                tradingDaysPerYear: instrument.source === 'binance' ? 365 : 252,
+              },
+              instrument.priceDecimals
+            );
             gexMemoryCache.set(cacheKey, { summary, time: Date.now() });
             return summary;
           }
@@ -169,6 +250,8 @@ export async function fetchGexForInstrument(
         const items: any[] = json?.result ?? [];
         if (items.length > 0) {
           const strikeMap = new Map<number, { callOi: number; putOi: number }>();
+          let atmIvSum = 0;
+          let atmIvCount = 0;
           for (const item of items) {
             const name: string = item.instrument_name ?? '';
             const parts = name.split('-');
@@ -178,15 +261,21 @@ export async function fetchGexForInstrument(
             const oi = Number(item.open_interest ?? 0);
             if (!Number.isFinite(strike) || oi <= 0) continue;
             if (Math.abs(strike - spotPrice) > spotPrice * 0.25) continue;
+            const markIv = Number(item.mark_iv ?? 0);
+            if (markIv > 0 && Math.abs(strike - spotPrice) <= spotPrice * 0.06) {
+              atmIvSum += markIv;
+              atmIvCount++;
+            }
             const prev = strikeMap.get(strike) ?? { callOi: 0, putOi: 0 };
             if (type === 'C') prev.callOi += oi;
             else if (type === 'P') prev.putOi += oi;
             strikeMap.set(strike, prev);
           }
 
+          const avgIvPct = atmIvCount > 0 ? atmIvSum / atmIvCount : 55;
           const strikes: GexStrike[] = [];
           const tYears = 14 / 365;
-          const iv = 0.55;
+          const iv = avgIvPct / 100;
           for (const [k, oi] of strikeMap.entries()) {
             const gamma = blackScholesGamma(spotPrice, k, tYears, iv);
             const callGex = gamma * oi.callOi * spotPrice * spotPrice * 0.01;
@@ -202,7 +291,14 @@ export async function fetchGexForInstrument(
           }
 
           if (strikes.length >= 4) {
-            const summary = buildGexSummary(instrument.symbol, 'deribit-live', spotPrice, strikes);
+            const summary = buildGexSummary(
+              instrument.symbol,
+              'deribit-live',
+              spotPrice,
+              strikes,
+              { impliedVolPct: avgIvPct, tradingDaysPerYear: 365 },
+              instrument.priceDecimals
+            );
             gexMemoryCache.set(cacheKey, { summary, time: Date.now() });
             return summary;
           }
@@ -233,7 +329,17 @@ export async function fetchGexForInstrument(
       putOi,
     });
   }
-  const summary = buildGexSummary(instrument.symbol, 'model', spotPrice, strikes);
+  const summary = buildGexSummary(
+    instrument.symbol,
+    'model',
+    spotPrice,
+    strikes,
+    {
+      impliedVolPct: 18,
+      tradingDaysPerYear: instrument.source === 'binance' ? 365 : 252,
+    },
+    instrument.priceDecimals
+  );
   gexMemoryCache.set(cacheKey, { summary, time: Date.now() });
   return summary;
 }

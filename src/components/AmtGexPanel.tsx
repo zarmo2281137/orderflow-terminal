@@ -69,6 +69,8 @@ export const AmtGexPanel: React.FC<AmtGexPanelProps> = ({
       add('cw', gex.callWall, 'GEX Call Wall', 'resist');
       add('pw', gex.putWall, 'GEX Put Wall', 'support');
       add('zg', gex.zeroGamma, 'Zero Gamma Flip', 'magnet');
+      if (gex.ivUpper1) add('iv-u1', gex.ivUpper1, 'IV +1σ Wall (Exp Move)', 'resist');
+      if (gex.ivLower1) add('iv-l1', gex.ivLower1, 'IV -1σ Wall (Exp Move)', 'support');
     }
 
     // Top Heatmap resting walls above & below current price
@@ -259,6 +261,30 @@ export const AmtGexPanel: React.FC<AmtGexPanelProps> = ({
                   <span className="ag-lbl">PUT WALL</span>
                   <span className="ag-val bear-text">{gex.putWall.toFixed(dec)}</span>
                 </div>
+                {gex.ivUpper1 && (
+                  <div className="ag-cell">
+                    <span className="ag-lbl">IV +1σ WALL</span>
+                    <span className="ag-val accent-text">{gex.ivUpper1.toFixed(dec)}</span>
+                  </div>
+                )}
+                {gex.ivLower1 && (
+                  <div className="ag-cell">
+                    <span className="ag-lbl">IV -1σ WALL</span>
+                    <span className="ag-val accent-text">{gex.ivLower1.toFixed(dec)}</span>
+                  </div>
+                )}
+                {gex.impliedVolPct && (
+                  <div className="ag-cell">
+                    <span className="ag-lbl">IMPLIED VOL</span>
+                    <span className="ag-val gold-text">{gex.impliedVolPct.toFixed(1)}%</span>
+                  </div>
+                )}
+                {gex.expectedMove1d && (
+                  <div className="ag-cell">
+                    <span className="ag-lbl">1D EXP MOVE</span>
+                    <span className="ag-val">±{gex.expectedMove1d.toFixed(dec)}</span>
+                  </div>
+                )}
               </div>
 
               <div className="gex-bars">
